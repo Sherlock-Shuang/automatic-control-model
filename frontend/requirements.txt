@@ -1,2 +1,4 @@
 streamlit==1.37.1
 requests==2.32.5
+PyMuPDF==1.27.2.2
+pydantic==2.12.5

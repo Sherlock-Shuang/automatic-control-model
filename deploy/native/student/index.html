@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer"><meta name="theme-color" content="#fcfbf8">
+  <title>课程答疑 · 自动控制原理</title>
+  <link rel="stylesheet" href="./student.css">
+  <script defer src="./vendor/katex.min.js"></script><script type="module" src="./student.js"></script>
+</head>
+<body>
+<aside class="sidebar">
+  <div class="brand"><span aria-hidden="true">∫</span><div><strong>自动控制原理</strong><small>课程智能助教</small></div></div>
+  <button id="new-chat" class="new"><b aria-hidden="true">＋</b> 新建对话</button>
+  <nav aria-label="学习工作台">
+    <button data-view="chat" aria-current="page"><svg viewBox="0 0 24 24"><path d="M4 4h16v12H9l-5 4zM8 8h8M8 12h5"/></svg>课程答疑</button>
+    <button data-view="library"><svg viewBox="0 0 24 24"><path d="M3 5q5-2 9 1 5-3 9-1v14q-5-2-9 1-4-3-9-1zM12 6v14"/></svg>课程资料</button>
+    <button data-view="notes"><svg viewBox="0 0 24 24"><path d="M5 3h13v18H5zM8 8h7M8 12h7M8 16h4"/></svg>学习笔记</button>
+    <button data-view="feedback"><svg viewBox="0 0 24 24"><path d="M3 5h18v13h-6l-3 3-3-3H3zM7 10h10M7 13h7"/></svg>课堂反馈</button>
+  </nav>
+  <div class="recents"><span class="meta">最近对话</span><div id="recent-list"></div></div>
+</aside>
+<main>
+  <header><div class="meta">自动控制原理 <i>／</i> 学生工作台</div><div class="toolbar">
+    <h1 id="title">课程答疑</h1><button id="copy-chat" class="quiet" hidden>复制对话链接</button></div></header>
+  <section id="chat-view"><div id="messages" aria-live="off"></div>
+    <form id="composer"><div id="attachments"></div>
+      <textarea id="question" maxlength="8000" aria-label="课程问题" placeholder="写下问题，或者上传一道题…" rows="3"></textarea>
+      <div class="compose-actions"><label class="file" for="question-image"><svg viewBox="0 0 24 24"><path d="M3 5h18v14H3zM4 17l6-6 4 4 3-3 3 3"/><circle cx="16" cy="9" r="1"/></svg>添加题图</label>
+      <input id="question-image" class="visually-hidden" type="file" accept="image/png,image/jpeg,image/webp"><button class="primary" id="send" type="submit">发送 ↑</button></div>
+    </form>
+  </section>
+  <section id="workspace" hidden></section><div id="notice" role="status" aria-live="polite"></div>
+</main>
+<dialog id="reader" aria-labelledby="reader-title"><div class="reader-bar"><span class="meta" id="reader-kind">课程资料</span><button id="close-reader" aria-label="关闭阅读面板">关闭 ×</button></div>
+  <h2 id="reader-title"></h2><div id="reader-body"></div></dialog>
+</body></html>

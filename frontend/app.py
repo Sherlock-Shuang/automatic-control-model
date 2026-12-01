@@ -3,70 +3,77 @@
 import json
 import math
 import os
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
+from uuid import uuid4
 
 from dotenv import load_dotenv
 import requests
 import streamlit as st
 
-from frontend.theme import apply_theme, empty_state, note_card, render_hero, render_sidebar, section_heading
+from backend.services.grade_export import grade_csv
+from frontend.assignment_setup import DEFAULT_EDITOR, render_assignment_setup
+from frontend.homework_client import api_base, homework_request
+from frontend.math_rendering import renderable_math
+from frontend.theme import apply_theme, render_hero, render_sidebar
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
 st.set_page_config(page_title="Control Lab · 教师工作台", page_icon="◉", layout="wide")
 apply_theme()
 render_sidebar()
-render_hero()
+areas = ("作业评阅", "课程资料", "课堂反馈", "立项评测")
+area = st.sidebar.radio("教师工作台", areas, key="teacher_workspace", label_visibility="collapsed",
+                        index=2 if st.query_params.get("feedback_manage") else 0)
+if area == "作业评阅":
+    render_hero()
+else:
+    st.title(area)
+    if area == "课程资料":
+        from frontend.teaching_materials import render_material_admin
+        render_material_admin()
+    elif area == "课堂反馈":
+        from frontend.classroom_feedback import render_teacher_feedback
+        render_teacher_feedback()
+    else:
+        from frontend.course_evaluation import render_course_evaluation
+        render_course_evaluation()
+    st.stop()
 
-API_BASE = (os.getenv("HOMEWORK_API_BASE_URL", "").strip() or "http://localhost:8000").rstrip("/") + "/api"
+DOWNLOAD_BASE = os.getenv("HOMEWORK_DOWNLOAD_BASE_URL", "").strip().rstrip("/")
 REQUEST_TIMEOUT = (5, 30)
 GRADING_TIMEOUT = (10, 300)
 BATCH_TIMEOUT = (10, 1800)
 
-DEFAULT_RUBRIC = [
-    {"step_id": 1, "description": "", "points": 0.0},
-]
-DEFAULT_EDITOR = {
-    "editor_task_id": "",
-    "editor_title": "",
-    "editor_question": "",
-    "editor_answer": "",
-    "editor_rubric": json.dumps(DEFAULT_RUBRIC, ensure_ascii=False, indent=2),
-}
 for name, value in DEFAULT_EDITOR.items():
     st.session_state.setdefault(name, value)
 st.session_state.setdefault("updated_reports", {})
 st.session_state.setdefault("source_files", {})
 st.session_state.setdefault("rubric_editor_version", 0)
-
-
-def edit_rubric_rows(action):
-    """Update form structure before rendering, preserving every submitted field."""
-    version = st.session_state.rubric_editor_version
-    rubric = []
-    for index, item in enumerate(json.loads(st.session_state.editor_rubric)):
-        row_key = f"rubric_{version}_{index}"
-        if action == "remove" and st.session_state.get(f"{row_key}_remove", False):
-            continue
-        rubric.append({
-            "step_id": item["step_id"],
-            "description": st.session_state.get(f"{row_key}_description", item.get("description", "")),
-            "points": st.session_state.get(f"{row_key}_points", item.get("points", 0)),
-        })
-    if action == "add":
-        next_id = max((item["step_id"] for item in rubric), default=0) + 1
-        rubric.append({"step_id": next_id, "description": "", "points": 1.0})
-    st.session_state.editor_rubric = json.dumps(rubric, ensure_ascii=False)
-    st.session_state.rubric_editor_version += 1
+st.session_state.setdefault("reference_version", 0)
 
 
 def api_json(method, path, **kwargs):
-    response = requests.request(method, f"{API_BASE}{path}", timeout=REQUEST_TIMEOUT, **kwargs)
+    response = homework_request(method, path, timeout=REQUEST_TIMEOUT, **kwargs)
     if not response.ok:
         raise ValueError(f"请求失败（{response.status_code}）：{response.text}")
     return response.json()
+
+
+def grading_download(container, label, path, filename):
+    # The hosted teacher proxy authenticates this exact route before it fetches the file.
+    if DOWNLOAD_BASE == "/teacher/download" or not os.getenv("HOMEWORK_API_TOKEN"):
+        container.link_button(label, (DOWNLOAD_BASE or api_base()) + path)
+    elif container.button(label, key="prepare_file_" + path):
+        try:
+            with homework_request("GET", path, timeout=REQUEST_TIMEOUT) as response:
+                response.raise_for_status()
+                container.download_button("下载文件", response.content, file_name=filename,
+                                          mime=response.headers.get("Content-Type"), key="download_file_" + path)
+        except (requests.RequestException, ValueError) as exc:
+            container.error(f"文件加载失败：{exc}")
 
 
 def scored(report):
@@ -109,10 +116,10 @@ def render_source(report, key):
     if not report_id or not report.get("source_available"):
         st.caption("本报告未保存原始文件，请对照本地原始答卷进行复核。")
         return
-    if st.button("加载原始答卷", key=f"{key}_load_source"):
+    if report_id not in st.session_state.source_files and st.button("加载原始答卷", key=f"{key}_load_source"):
         try:
-            response = requests.request(
-                "GET", f"{API_BASE}/reports/{quote(str(report_id), safe='')}/source", timeout=REQUEST_TIMEOUT,
+            response = homework_request(
+                "GET", f"/reports/{quote(str(report_id), safe='')}/source", timeout=REQUEST_TIMEOUT,
             )
             if not response.ok:
                 raise ValueError(f"请求失败（{response.status_code}）：{response.text}")
@@ -130,7 +137,21 @@ def render_source(report, key):
             except (OSError, ValueError):
                 st.warning("原始图片暂不能预览，可下载后核对。")
         else:
-            st.caption("PDF 原始答卷可下载后逐页对照。")
+            try:
+                import fitz
+
+                with fitz.open(stream=source["data"], filetype="pdf") as document:
+                    if document.needs_pass or not 1 <= len(document) <= 20:
+                        raise ValueError("PDF 无法预览")
+                    page_number = st.selectbox("原稿页码", range(1, len(document) + 1),
+                                               key=f"{key}_source_page")
+                    page = document[page_number - 1]
+                    scale = min(2, 1600 / max(1, page.rect.width, page.rect.height))
+                    preview = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
+                    st.image(preview.tobytes("png"), caption=f"第 {page_number} / {len(document)} 页",
+                             use_column_width=True)
+            except (ImportError, RuntimeError, ValueError):
+                st.warning("此 PDF 无法在此预览，请下载原稿核对。")
         st.download_button(
             "下载原始答卷", source["data"], file_name=report.get("filename") or "original",
             mime=source["type"], key=f"{key}_source_download",
@@ -148,9 +169,22 @@ def render_review(report, key):
     if report.get("status") == "reviewed":
         st.caption("再次提交将保留新的复核记录。")
     details = {item["step_id"]: item for item in report.get("details", [])}
+    history = report.get("review_history") or []
+    revision = (len(history), history[-1].get("reviewed_at") if history else None)
+    changed = st.session_state.get(f"{key}_revision") != revision
+    st.session_state[f"{key}_revision"] = revision
     with st.form(f"{key}_review_form"):
-        reviewer = st.text_input("复核教师", key=f"{key}_reviewer")
-        reason = st.text_area("复核说明（必填）", key=f"{key}_review_reason")
+        reviewer_key = f"{key}_reviewer"
+        remembered = st.session_state.get("last_reviewer")
+        if remembered and st.session_state.get(f"{key}_prefilled_from") != remembered:
+            if not st.session_state.get(reviewer_key):
+                st.session_state[reviewer_key] = remembered
+            st.session_state[f"{key}_prefilled_from"] = remembered
+        reviewer = st.text_input("复核教师", key=reviewer_key)
+        reason = st.selectbox("复核说明", ["已对照原卷和评分细则复核", "根据原卷更正识别结果", "按评分细则调整给分"],
+                              index=None, placeholder="选择常用说明", key=f"{key}_review_choice")
+        with st.popover("自行填写或补充说明"):
+            note = st.text_area("补充说明", key=f"{key}_review_reason")
         scores = []
         for item in rubric:
             step_id = item["step_id"]
@@ -159,27 +193,33 @@ def render_review(report, key):
             value = current.get("points_awarded", 0)
             if not isinstance(value, (int, float)) or not math.isfinite(value):
                 value = 0
+            points_key = f"{key}_points_{step_id}"
+            feedback_key = f"{key}_feedback_{step_id}"
+            if changed or points_key not in st.session_state:
+                st.session_state[points_key] = min(max(float(value), 0), maximum)
+            if changed or feedback_key not in st.session_state:
+                st.session_state[feedback_key] = current.get("feedback") or ""
             st.markdown(f"**评分点 {step_id}**")
             st.markdown(item["description"])
             awarded = st.number_input(
                 f"评分点 {step_id} 得分（满分 {maximum:g}）",
-                min_value=0.0, max_value=maximum, value=min(max(float(value), 0), maximum),
-                step=0.5, key=f"{key}_points_{step_id}",
+                min_value=0.0, max_value=maximum, step=0.5, key=points_key,
             )
             feedback = st.text_area(
-                f"评分点 {step_id} 复核评语", value=current.get("feedback") or "",
-                key=f"{key}_feedback_{step_id}", height=68,
+                f"评分点 {step_id} 复核评语", key=feedback_key, height=68,
             )
             scores.append({"step_id": step_id, "points_awarded": awarded, "feedback": feedback})
         submitted = st.form_submit_button("确认复核并保存成绩", use_container_width=True)
     if submitted:
+        reason = "。".join(part for part in (reason, note.strip()) if part)
         if not reviewer.strip() or not reason.strip():
-            st.error("请填写复核教师和复核说明后再提交。")
+            st.error("请填写复核教师，并选择或填写复核说明。")
             return
         try:
             updated = api_json("POST", f"/reports/{quote(str(report_id), safe='')}/review", json={
                 "reviewer": reviewer.strip(), "reason": reason.strip(), "scores": scores,
             })
+            st.session_state["last_reviewer"] = reviewer.strip()
             st.session_state.updated_reports[report_id] = updated
             st.session_state["review_notice"] = "教师复核已保存，报告与统计已更新。"
             st.rerun()
@@ -194,20 +234,20 @@ def render_details(details, rubric, show_scores):
             step_id = detail.get("step_id")
             st.markdown(f"**评分点 {step_id}**")
             if step_id in rubric:
-                st.markdown(rubric[step_id]["description"])
+                st.markdown(renderable_math(rubric[step_id]["description"]))
             if show_scores:
                 st.caption(f"得分：{detail.get('points_awarded')} 分")
             else:
                 st.caption("该评分点尚待教师确认")
             ids = detail.get("student_step_ids", [])
             st.caption("对应识别步骤：" + ("、".join(map(str, ids)) if ids else "未匹配"))
-            st.markdown(detail.get("student_step_description") or "未提供作答说明。")
+            st.markdown(renderable_math(detail.get("student_step_description") or "未提供作答说明。"))
             if detail.get("feedback"):
                 st.markdown("**评阅说明**")
-                st.markdown(detail["feedback"])
+                st.markdown(renderable_math(detail["feedback"]))
             if detail.get("rag_knowledge"):
                 st.markdown("**教材辅助讲解**")
-                st.markdown(detail["rag_knowledge"])
+                st.markdown(renderable_math(detail["rag_knowledge"]))
             for source in detail.get("rag_sources", []):
                 st.markdown("**教材出处**")
                 location = [str(source.get("title") or "教材")]
@@ -217,7 +257,7 @@ def render_details(details, rubric, show_scores):
                     location.append(f"第 {source['page']} 页")
                 st.caption(" · ".join(location))
                 st.caption(f"来源编号：{source.get('source_id', '')}")
-                st.markdown(source.get("excerpt") or "未提供摘录。")
+                st.markdown(renderable_math(source.get("excerpt") or "未提供摘录。"))
                 if source.get("image_path"):
                     st.caption("本地教材图片路径")
                     st.code(source["image_path"], language=None)
@@ -232,8 +272,8 @@ def render_report(report, key):
         st.success(score_label(report))
     else:
         st.info(f"{score_label(report)}。这是辅助评阅结果，可在下方由教师复核。")
-    st.caption(f"报告 {report.get('report_id', '未保存')} · 任务 {report.get('task_id', '')} · 学号 {report.get('student_id') or '未提供'}")
-    render_source(report, key)
+    student_label = f" · 学号 {report['student_id']}" if report.get("student_id") else ""
+    st.caption(f"报告 {report.get('report_id', '未保存')} · 任务 {report.get('task_id', '')}{student_label}")
     if report.get("review_reasons") and report.get("status") == "reviewed":
         st.caption("初次评阅触发的复核原因（已完成教师复核，保留供追溯）")
         for reason in report["review_reasons"]:
@@ -243,24 +283,27 @@ def render_report(report, key):
             st.warning(reason)
     for warning in report.get("warnings", []):
         st.warning(warning)
-    if report.get("question_text"):
-        st.markdown("#### 本次题干")
-        st.markdown(report["question_text"])
-    if report.get("standard_answer"):
-        st.markdown("#### 本次标准答案")
-        st.markdown(report["standard_answer"])
-
-    st.markdown("#### 识别原文")
-    steps = report.get("extracted_steps", [])
-    if not steps:
-        st.info("报告中没有可用的识别原文，请核对原始答卷。")
-    for step in steps:
-        st.caption(f"第 {step.get('page_number', '未知')} 页 · 识别步骤 {step.get('step_id', '')}")
-        st.markdown(step.get("content") or "（空）")
-
-    st.markdown("#### 评分点与教材依据")
+    original, assessment = st.columns([1, 1], gap="large")
     rubric = {item["step_id"]: item for item in report.get("rubric", [])}
-    render_details(report.get("details", []), rubric, scored(report))
+    with original:
+        st.markdown("#### 答卷原稿")
+        render_source(report, key)
+        st.markdown("#### 识别原文")
+        steps = report.get("extracted_steps", [])
+        if not steps:
+            st.info("报告中没有可用的识别原文，请核对原始答卷。")
+        for step in steps:
+            st.caption(f"第 {step.get('page_number', '未知')} 页 · 识别步骤 {step.get('step_id', '')}")
+            st.markdown(renderable_math(step.get("content") or "（空）"))
+        if report.get("question_text"):
+            st.markdown("#### 本次题干")
+            st.markdown(renderable_math(report["question_text"]))
+        if report.get("standard_answer"):
+            st.markdown("#### 本次标准答案")
+            st.markdown(renderable_math(report["standard_answer"]))
+    with assessment:
+        st.markdown("#### 评分点与教材依据")
+        render_details(report.get("details", []), rubric, scored(report))
     if report.get("status") == "reviewed":
         # A toggle also works inside the batch report's expander; nesting another
         # expander is unsupported by the project's Streamlit version.
@@ -274,7 +317,7 @@ def render_report(report, key):
                 st.caption("本报告没有可用的原始 AI 评分明细。")
     if report.get("overall_feedback"):
         st.markdown("#### 综合评价")
-        st.markdown(report["overall_feedback"])
+        st.markdown(renderable_math(report["overall_feedback"]))
     if report.get("review_history"):
         st.markdown("#### 复核记录")
         for review in report["review_history"]:
@@ -289,7 +332,8 @@ def render_report(report, key):
         file_name=f"report_{report.get('report_id') or 'result'}.json", mime="application/json",
         key=f"{key}_download",
     )
-    render_review(report, key)
+    with assessment:
+        render_review(report, key)
 
 
 def current_batch(result):
@@ -313,256 +357,290 @@ def display_number(value):
 if st.session_state.get("review_notice"):
     st.success(st.session_state.pop("review_notice"))
 
-tab_setup, tab_single, tab_batch, tab_history = st.tabs([
-    "01  题目与评分规则", "02  单份批改", "03  批量批改", "04  历史与复核",
-])
+if "saved_task_selection" in st.session_state:
+    st.session_state["active_task_id"] = st.session_state.pop("saved_task_selection")
+    st.session_state.update(DEFAULT_EDITOR)
+    st.session_state.pop("document_signatures", None)
+    st.success("作业已保存，可以上传本次作业的学生答卷。")
 
-with tab_setup:
-    heading, refresh = st.columns([3, 1])
-    with heading:
-        section_heading("01", "准备一道好题，从清晰的规则开始", "填写完整题干与标准答案，让每个评分点都有据可依。")
-    with refresh:
-        refresh_tasks = st.button("刷新已有任务", key="refresh_tasks", use_container_width=True)
-    editor, guide = st.columns([2.8, 1], gap="large")
-    with editor:
-        if refresh_tasks:
-            try:
-                st.session_state["task_list"] = api_json("GET", "/tasks").get("tasks", [])
-            except (requests.RequestException, ValueError) as exc:
-                st.error(f"任务列表加载失败：{exc}")
-        tasks = st.session_state.get("task_list", [])
-        if tasks:
-            task_map = {task["task_id"]: task for task in tasks}
-            selected_task = st.selectbox(
-                "选择已保存任务", list(task_map),
-                format_func=lambda task_id: f"{task_id} · {task_map[task_id]['title']}" + (
-                    " · 需补充题干" if not task_map[task_id].get("ready_for_grading", False) else ""
-                ),
-            )
-            if not task_map[selected_task].get("ready_for_grading", False):
-                st.warning("此任务尚未具备批改条件。请加载任务，补齐题干并核验答案后保存。")
-            if st.button("加载任务到下方编辑器", key="load_task"):
-                try:
-                    task = api_json("GET", f"/tasks/{quote(selected_task, safe='')}")
-                    for widget_key, field in [
-                        ("editor_task_id", "task_id"), ("editor_title", "title"),
-                        ("editor_question", "question_text"), ("editor_answer", "standard_answer"),
-                    ]:
-                        st.session_state[widget_key] = task.get(field) or ""
-                    st.session_state["editor_rubric"] = json.dumps(task.get("rubric", []), ensure_ascii=False, indent=2)
-                    st.session_state.rubric_editor_version += 1
-                except (requests.RequestException, ValueError) as exc:
-                    st.error(f"任务加载失败：{exc}")
-        elif "task_list" in st.session_state:
-            st.info("暂无已保存任务。填写下方内容，创建第一道题目。")
+def clear_grading_results():
+    # New submissions must always use the active assignment.
+    st.session_state.pop("single_report", None)
+    st.session_state.pop("batch_result", None)
+    st.session_state.pop("history_report", None)
 
-        with st.form("task_editor"):
-            st.markdown("#### 题目内容")
-            col_a, col_b = st.columns([1, 2])
-            with col_a:
-                task_id = st.text_input("作业任务 ID", key="editor_task_id", help="批改作业时用此 ID 选择对应题目。相同 ID 再次保存会更新原任务。")
-            with col_b:
-                title = st.text_input("任务名称", key="editor_title")
-            question = st.text_area("完整题干（必填，含参数、条件和各小题）", key="editor_question", height=115)
-            answer = st.text_area("标准答案（具体推导和计算结果，支持公式）", key="editor_answer", height=135)
-            st.divider()
-            st.markdown("#### 评分细则")
-            st.caption("逐项填写评分要求与分值，可新增评分点或删除选中项。")
-            rubric = []
-            for index, item in enumerate(json.loads(st.session_state.editor_rubric)):
-                row_key = f"rubric_{st.session_state.rubric_editor_version}_{index}"
-                desc_col, points_col = st.columns([4, 1])
-                with desc_col:
-                    description = st.text_area(
-                        f"评分点 {item['step_id']} · 评分要求", value=item.get("description", ""),
-                        key=f"{row_key}_description", height=80,
-                    )
-                with points_col:
-                    points = st.number_input(
-                        f"分值 · 第 {item['step_id']} 项", min_value=0.0,
-                        value=float(item.get("points", 0)), step=0.5, key=f"{row_key}_points",
-                    )
-                    st.checkbox("删除此项", key=f"{row_key}_remove")
-                rubric.append({"step_id": item["step_id"], "description": description, "points": points})
-            add_col, remove_col = st.columns(2)
-            with add_col:
-                st.form_submit_button("＋ 新增评分点", use_container_width=True, on_click=edit_rubric_rows, args=("add",))
-            with remove_col:
-                st.form_submit_button("删除选中评分点", use_container_width=True, on_click=edit_rubric_rows, args=("remove",))
-            st.caption("保存会更新相同任务 ID 的题目和规则。")
-            save_task = st.form_submit_button("保存题干、答案和评分规则", type="primary", use_container_width=True)
-        if save_task:
+
+def clear_editor():
+    clear_grading_results()
+    st.session_state.update(DEFAULT_EDITOR)
+    st.session_state.pop("draft_task_id", None)
+    st.session_state.rubric_editor_version += 1
+    st.session_state.reference_version += 1
+    st.session_state.pop("document_signatures", None)
+    st.session_state.pop("browse_history", None)
+
+
+def new_assignment():
+    st.session_state.active_task_id = None
+    clear_editor()
+
+
+with st.sidebar:
+    st.markdown("#### 已有作业")
+    picker = st.container()
+    refresh_tasks = st.button("读取已有作业", key="refresh_tasks", use_container_width=True)
+    st.button("新建作业", key="new_task", on_click=new_assignment, use_container_width=True)
+if refresh_tasks:
+    try:
+        st.session_state["task_list"] = api_json("GET", "/tasks").get("tasks", [])
+    except (requests.RequestException, ValueError) as exc:
+        st.error(f"作业列表加载失败：{exc}")
+tasks = {task["task_id"]: task for task in st.session_state.get("task_list", [])}
+task_titles = Counter(task["title"] for task in tasks.values())
+
+
+def task_label(task_id):
+    if task_id is None:
+        return ""
+    title = tasks[task_id]["title"]
+    return f"{title} · {task_id}" if task_titles[title] > 1 else title
+
+
+with picker:
+    selected_task = st.selectbox(
+        "当前作业", list(tasks), index=None, key="active_task_id",
+        format_func=task_label,
+        placeholder="按名称选择作业" if tasks else "尚未选择",
+        on_change=clear_editor,
+    )
+ready = bool(selected_task and tasks[selected_task].get("ready_for_grading"))
+if selected_task and not ready:
+    st.warning("这份作业缺少完整条件，请载入并核对题干、标答和评分细则。")
+
+setup_title = f"本次作业 · {task_label(selected_task)}" if ready else "准备本次作业"
+with st.expander(setup_title, expanded=not ready):
+    original_names = tasks.get(selected_task, {}).get("originals", {})
+    if original_names:
+        for col, (kind, label) in zip(st.columns(2), [("question", "原题"), ("answer", "标答")]):
+            if kind in original_names:
+                grading_download(col, f"查看{label}原件 · {original_names[kind]}",
+                                 f"/tasks/{quote(selected_task, safe='')}/originals/{kind}", original_names[kind])
+    if selected_task and st.button("编辑选中的作业", key="load_task"):
+        try:
+            task = api_json("GET", f"/tasks/{quote(selected_task, safe='')}")
+            for widget_key, field in [
+                ("editor_task_id", "task_id"), ("editor_title", "title"),
+                ("editor_question", "question_text"), ("editor_answer", "standard_answer"),
+            ]:
+                st.session_state[widget_key] = task.get(field) or ""
+            st.session_state["editor_rubric"] = json.dumps(task.get("rubric", []), ensure_ascii=False)
+            st.session_state.rubric_editor_version += 1
+            st.session_state.reference_version += 1
+            st.session_state.pop("document_signatures", None)
+            st.session_state.editing_assignment = True
+        except (requests.RequestException, ValueError) as exc:
+            st.error(f"任务加载失败：{exc}")
+    if not selected_task or st.session_state.editor_task_id == selected_task:
+        prepared = render_assignment_setup(BATCH_TIMEOUT)
+        if prepared:
+            payload, files = prepared
+            task_id = st.session_state.editor_task_id or st.session_state.setdefault("draft_task_id", f"task-{uuid4().hex}")
+            payload["task_id"] = task_id
             try:
-                if not all(text.strip() for text in [task_id, title, question, answer]):
-                    raise ValueError("任务 ID、名称、完整题干和标准答案均须填写。")
-                if not rubric:
-                    raise ValueError("请至少添加一个评分点。")
-                step_ids = [item.get("step_id") for item in rubric]
-                if any(not isinstance(step_id, (int, float)) or not math.isfinite(step_id) or step_id < 1 or int(step_id) != step_id for step_id in step_ids) or len(set(step_ids)) != len(step_ids):
-                    raise ValueError("评分点序号须为不重复的正整数。")
-                if any(not str(item.get("description") or "").strip() or not isinstance(item.get("points"), (int, float)) or not math.isfinite(item["points"]) or item["points"] <= 0 for item in rubric):
-                    raise ValueError("请为每个评分点填写评分要求和大于 0 的分值。")
-                api_json("POST", "/upload_task", json={
-                    "task_id": task_id.strip(), "title": title.strip(), "question_text": question.strip(),
-                    "standard_answer": answer.strip(), "rubric": rubric,
-                })
-                st.success("题干、标准答案和评分规则已保存。同一任务 ID 的规则会更新。")
-                st.session_state.pop("task_list", None)
-            except (requests.RequestException, ValueError) as exc:
+                if files:
+                    reply = api_json("POST", "/upload_task_with_files", files=files,
+                                     data={"task_json": json.dumps(payload, ensure_ascii=False)})
+                else:
+                    reply = api_json("POST", "/upload_task", json=payload)
+                tasks[task_id] = {"task_id": task_id, "title": payload["title"], "ready_for_grading": True,
+                                  "originals": reply.get("originals", {})}
+                st.session_state.task_list = list(tasks.values())
+                if selected_task != task_id:
+                    clear_grading_results()
+                st.session_state.saved_task_selection = task_id
+                st.session_state.pop("draft_task_id", None)
+                st.session_state.reference_version += 1
+                st.rerun()
+            except (OSError, requests.RequestException, ValueError) as exc:
                 st.error(f"保存失败：{exc}")
-    with guide:
-        note_card("BEFORE YOU BEGIN", "好反馈，始于好标准。", "完整的条件、明确的答案、合理的分值，是每次辅助评阅的起点。")
-        with st.container(border=True):
-            st.markdown("##### 准备清单")
-            st.markdown("**01 · 题干完整**")
-            st.caption("写明系统、参数与所有小题。")
-            st.markdown("**02 · 答案核验**")
-            st.caption("确认推导过程与最终计算结果。")
-            st.markdown("**03 · 按步骤给分**")
-            st.caption("每个评分点对应明确的作答要求。")
-        st.caption("请填写对应题目及经教师核验的答案，或加载已保存任务后继续编辑。")
 
-with tab_single:
-    section_heading("02", "一份作答，一次细致的反馈", "上传答卷，核对识别内容，再由教师确认成绩。")
-    col_input, col_report = st.columns([1, 1.65], gap="large")
-    with col_input:
-        st.markdown("#### 提交作业")
-        single_task_id = st.text_input("批改任务 ID", key="single_task_id")
-        student_id = st.text_input("学生学号", key="single_student_id")
-        uploaded = st.file_uploader("选择一份作业（JPG / PNG / PDF）", type=["jpg", "jpeg", "png", "pdf"], key="single_upload")
-        if uploaded is not None and uploaded.type in {"image/jpeg", "image/png"}:
-            try:
-                st.image(uploaded.getvalue(), caption="本次上传的答卷", use_column_width=True)
-            except (OSError, ValueError):
-                st.warning("图片无法预览，请检查上传文件。")
-        grade = st.button("开始单份批改", type="primary", use_container_width=True)
-        st.caption("JPG / PNG / PDF · 单文件 ≤ 20 MB · PDF ≤ 20 页")
-        st.caption("每个文件对应当前任务的一份作答。批改前请核对任务 ID。")
-    with col_report:
-        st.markdown("#### 评阅结果")
-        if grade:
-            if uploaded is None or not single_task_id.strip():
-                st.warning("请填写任务 ID 并上传作业。")
-            else:
-                progress = st.empty()
-                st.session_state.pop("single_report", None)
+if not ready:
+    if st.sidebar.button("查看评阅记录", key="browse_reports"):
+        st.session_state.browse_history = True
+    if not st.session_state.get("browse_history"):
+        st.stop()
+
+if ready:
+    tab_batch, tab_history, tab_single = st.tabs(["批量批改", "复核与成绩表", "单份批改"])
+
+    with tab_single:
+        st.subheader("提交单份答卷")
+        single_task_id = selected_task
+        with st.container():
+            uploaded = st.file_uploader("选择一份作业（JPG / PNG / PDF）", type=["jpg", "jpeg", "png", "pdf"],
+                                        key=f"single_upload_{single_task_id}")
+            if uploaded is not None and uploaded.type in {"image/jpeg", "image/png"}:
                 try:
-                    with requests.post(
-                        f"{API_BASE}/grade_homework", files={"image": (uploaded.name, uploaded.getvalue(), uploaded.type)},
-                        data={"task_id": single_task_id.strip(), "student_id": student_id.strip()},
-                        stream=True, timeout=GRADING_TIMEOUT,
-                    ) as response:
-                        if not response.ok:
-                            raise ValueError(f"请求失败（{response.status_code}）：{response.text}")
-                        result = None
-                        stream_error = None
-                        for line in response.iter_lines():
-                            if not line:
-                                continue
-                            decoded = line.decode("utf-8")
-                            if decoded.startswith("PROGRESS:"):
-                                progress.info(decoded[9:])
-                            elif decoded.startswith("ERROR:"):
-                                stream_error = decoded[6:]
-                            elif decoded.startswith("RESULT:"):
-                                result = json.loads(decoded[7:])
-                        if stream_error:
-                            raise ValueError(stream_error)
-                        if result is None:
-                            raise ValueError("连接已结束，但未收到报告。请刷新历史报告确认是否已保存。")
-                        st.session_state["single_report"] = result
-                except (requests.RequestException, ValueError) as exc:
-                    st.error(f"批改请求失败：{exc}")
-                finally:
-                    progress.empty()
-        if st.session_state.get("single_report"):
-            report = st.session_state.single_report
-            render_report(report, f"single_{report.get('report_id', 'result')}")
-        else:
-            empty_state("等待第一份作答", "在左侧选择题目并上传作业。识别原文、逐项建议分和教材依据将在这里呈现。")
+                    st.image(uploaded.getvalue(), caption="本次上传的答卷", use_column_width=True)
+                except (OSError, ValueError):
+                    st.warning("图片无法预览，请检查上传文件。")
+            grade = st.button("开始单份批改", type="primary")
+            st.caption("JPG / PNG / PDF · 单文件 ≤ 20 MB · PDF ≤ 20 页")
+        with st.container():
+            if grade:
+                if uploaded is None or not single_task_id.strip():
+                    st.warning("请选择作业并上传答卷。")
+                else:
+                    progress = st.empty()
+                    st.session_state.pop("single_report", None)
+                    try:
+                        with homework_request(
+                            "POST", "/grade_homework", files={"image": (uploaded.name, uploaded.getvalue(), uploaded.type)},
+                            data={"task_id": single_task_id.strip()},
+                            stream=True, timeout=GRADING_TIMEOUT,
+                        ) as response:
+                            if not response.ok:
+                                raise ValueError(f"请求失败（{response.status_code}）：{response.text}")
+                            result = None
+                            stream_error = None
+                            for line in response.iter_lines():
+                                if not line:
+                                    continue
+                                decoded = line.decode("utf-8")
+                                if decoded.startswith("PROGRESS:"):
+                                    progress.info(decoded[9:])
+                                elif decoded.startswith("ERROR:"):
+                                    stream_error = decoded[6:]
+                                elif decoded.startswith("RESULT:"):
+                                    result = json.loads(decoded[7:])
+                            if stream_error:
+                                raise ValueError(stream_error)
+                            if result is None:
+                                raise ValueError("连接已结束，但未收到报告。请刷新历史报告确认是否已保存。")
+                            st.session_state["single_report"] = result
+                    except (requests.RequestException, ValueError) as exc:
+                        st.error(f"批改请求失败：{exc}")
+                    finally:
+                        progress.empty()
+            if st.session_state.get("single_report"):
+                report = st.session_state.single_report
+                render_report(report, f"single_{report.get('report_id', 'result')}")
 
-with tab_batch:
-    section_heading("03", "批量处理，逐份留痕", "一次上传同一任务的多份作业，集中查看建议分与待复核项。")
-    batch_input, batch_guide = st.columns([2, 1], gap="large")
-    with batch_input:
+    with tab_batch:
+        st.subheader("提交多份答卷")
+        batch_task_id = selected_task
         with st.container(border=True):
-            batch_task_id = st.text_input("批量使用的任务 ID", key="batch_task_id")
-            uploads = st.file_uploader("选择多份作业", type=["jpg", "jpeg", "png", "pdf"], accept_multiple_files=True, key="batch_upload")
+            uploads = st.file_uploader("批量上传学生答卷", type=["jpg", "jpeg", "png", "pdf"], accept_multiple_files=True,
+                                       key=f"batch_upload_{batch_task_id}")
             st.caption("每批 ≤ 100 份 · 单文件 ≤ 20 MB · PDF ≤ 20 页")
             if uploads:
                 st.caption(f"已选择 {len(uploads)} 份作业，合计 {sum(upload.size for upload in uploads) / 1024 / 1024:.1f} MB")
-            start_batch = st.button("开始批量批改", type="primary", use_container_width=True)
-    with batch_guide:
-        note_card("BATCH REVIEW", "一起上传，分别复核。", "每个文件计为一份提交。建议以“学号-姓名”命名；同一学生的多页作答请合并为一个 PDF。所有文件须对应同一任务。")
-    if start_batch:
-        if not uploads or not batch_task_id.strip():
-            st.warning("请填写任务 ID 并上传至少一份作业。")
-        else:
-            st.session_state.pop("batch_result", None)
-            try:
-                with st.spinner(f"正在处理 {len(uploads)} 份提交，报告将保存到本地…"):
-                    response = requests.post(
-                        f"{API_BASE}/grade_homework_batch",
-                        files=[("files", (upload.name, upload.getvalue(), upload.type)) for upload in uploads],
-                        data={"task_id": batch_task_id.strip()}, timeout=BATCH_TIMEOUT,
-                    )
-                    if not response.ok:
-                        raise ValueError(f"请求失败（{response.status_code}）：{response.text}")
-                    st.session_state["batch_result"] = response.json()
-            except (requests.RequestException, ValueError) as exc:
-                st.error(f"批量请求失败：{exc}。可刷新历史报告查看已保存的部分结果。")
-    if st.session_state.get("batch_result"):
-        batch = current_batch(st.session_state.batch_result)
-        summary = batch["summary"]
-        if summary["needs_review_students"]:
-            st.warning(f"有 {summary['needs_review_students']} 份提交待教师复核，尚未出分。")
-        elif summary.get("failed_students", 0):
-            st.warning("部分文件处理失败，请检查下方记录。")
-        else:
-            st.info("批量处理完成，请核对建议得分和教材依据。")
-        columns = st.columns(4)
-        for column, label, value in zip(columns, ["提交份数", "已出建议分 / 已复核", "待复核份数", "处理失败份数"], [
-            summary.get("total_students", len(batch["results"])), summary["graded_students"],
-            summary["needs_review_students"], summary.get("failed_students", 0),
-        ]):
-            column.metric(label, value)
-        col_avg, col_max, col_min = st.columns(3)
-        col_avg.metric("平均分", display_number(summary["average_score"]))
-        col_max.metric("最高分", display_number(summary["max_score"]))
-        col_min.metric("最低分", display_number(summary["min_score"]))
-        st.caption("平均分、最高分和最低分只统计已生成建议分或已由教师复核的报告。")
-        for error in summary.get("errors", []):
-            st.error(f"{error.get('filename', '文件')} · {error.get('student_id', '')}：{error.get('error', '处理失败')}")
-        st.download_button("下载本批次全部报告（JSON）", json.dumps(batch, ensure_ascii=False, indent=2),
-                           file_name="grading_batch.json", mime="application/json", key="batch_download")
-        for index, report in enumerate(batch["results"]):
-            with st.expander(f"第 {index + 1} 份 · 学号 {report.get('student_id') or '未提供'} · {score_label(report)}"):
-                render_report(report, f"batch_{index}_{report.get('report_id', 'result')}")
-    else:
-        empty_state("把重复工作交给流程", "批量处理完成后，这里会汇总得分、待复核作业和每份报告。教师可逐份核对原件，保留完整评阅记录。", "≡")
-
+            start_batch = st.button("开始批量批改", type="primary")
+        st.caption("每份文件对应一名学生的作答，同一学生的多页作答请合并为一个 PDF。")
+        if start_batch:
+            if not uploads or not batch_task_id.strip():
+                st.warning("请选择作业并上传至少一份答卷。")
+            else:
+                st.session_state.pop("batch_result", None)
+                try:
+                    with st.spinner(f"正在处理 {len(uploads)} 份提交，报告将保存到本地…"):
+                        response = homework_request(
+                            "POST", "/grade_homework_batch",
+                            files=[("files", (upload.name, upload.getvalue(), upload.type)) for upload in uploads],
+                            data={"task_id": batch_task_id.strip()}, timeout=BATCH_TIMEOUT,
+                        )
+                        if not response.ok:
+                            raise ValueError(f"请求失败（{response.status_code}）：{response.text}")
+                        st.session_state["batch_result"] = response.json()
+                except (requests.RequestException, ValueError) as exc:
+                    st.error(f"批量请求失败：{exc}。可刷新历史报告查看已保存的部分结果。")
+        if st.session_state.get("batch_result"):
+            batch = current_batch(st.session_state.batch_result)
+            summary = batch["summary"]
+            if summary.get("history_warning"):
+                st.warning(summary["history_warning"])
+            if summary["needs_review_students"]:
+                st.warning(f"有 {summary['needs_review_students']} 份提交待教师复核，尚未出分。")
+            elif summary.get("failed_students", 0):
+                st.warning("部分文件处理失败，请检查下方记录。")
+            else:
+                st.info("批量处理完成，请核对建议得分和教材依据。")
+            columns = st.columns(4)
+            for column, label, value in zip(columns, ["提交份数", "已出建议分 / 已复核", "待复核份数", "处理失败份数"], [
+                summary.get("total_students", len(batch["results"])), summary["graded_students"],
+                summary["needs_review_students"], summary.get("failed_students", 0),
+            ]):
+                column.metric(label, value)
+            col_avg, col_max, col_min = st.columns(3)
+            col_avg.metric("平均分", display_number(summary["average_score"]))
+            col_max.metric("最高分", display_number(summary["max_score"]))
+            col_min.metric("最低分", display_number(summary["min_score"]))
+            st.caption("平均分、最高分和最低分只统计已生成建议分或已由教师复核的报告。")
+            for error in summary.get("errors", []):
+                st.error(f"{error.get('filename', '文件')} · {error.get('student_id', '')}：{error.get('error', '处理失败')}")
+            st.download_button("导出本批成绩表（CSV）",
+                               grade_csv(batch["results"], summary.get("errors", []), task_title=tasks.get(batch_task_id, {}).get("title", batch_task_id)),
+                               file_name="本批成绩表.csv", mime="text/csv; charset=utf-8", key="batch_grades_csv")
+            st.download_button("下载本批次全部报告（JSON）", json.dumps(batch, ensure_ascii=False, indent=2),
+                               file_name="grading_batch.json", mime="application/json", key="batch_download")
+            for index, report in enumerate(batch["results"]):
+                with st.expander(f"第 {index + 1} 份 · {report.get('student_id') or report.get('filename') or '答卷'} · {score_label(report)}"):
+                    render_report(report, f"batch_{index}_{report.get('report_id', 'result')}")
+else:
+    tab_history = st.container()
 with tab_history:
+    if selected_task:
+        with st.expander("本次作业讲评"):
+            st.caption("按教师已确认的评分点汇总，同一评分点优先显示失分答卷较多的项。")
+            if st.button("查看最新讲评统计", key=f"teaching_summary_{selected_task}"):
+                try:
+                    summary = api_json("GET", f"/tasks/{quote(selected_task, safe='')}/teaching-summary")
+                    st.caption(f"已复核 {summary['reviewed']} / {summary['reports']} 份答卷")
+                    if summary["criteria"]:
+                        st.table([{"评分点": r["criterion"], "满分": r["maximum"], "平均得分": r["average"],
+                                   "失分份数": r["lost"], "已核份数": r["count"]} for r in summary["criteria"]])
+                    else:
+                        st.info("复核第一份有逐项分数的答卷后，这里会显示讲评统计。")
+                except (requests.RequestException, ValueError) as exc:
+                    st.error(f"讲评统计读取失败：{exc}")
+    if selected_task:
+        grading_download(st, "导出本次作业全部成绩（CSV）", f"/tasks/{quote(selected_task, safe='')}/grades.csv",
+                         task_label(selected_task) + "_成绩表.csv")
     history_heading, history_refresh = st.columns([3, 1])
     with history_heading:
-        section_heading("04", "每一次评阅，都有迹可循", "查看已保存的原件、建议分与复核记录，继续完成教师确认。")
+        st.subheader("复核队列")
     with history_refresh:
         refresh_reports = st.button("刷新历史报告", key="refresh_reports", use_container_width=True)
-    st.caption("报告保存在本机。点击刷新读取历史记录，原始答卷按需加载。")
+    st.caption("按当前作业查看答卷。清除上方的作业选择可查看全部作业。")
     if refresh_reports:
         try:
             st.session_state["report_list"] = api_json("GET", "/reports").get("reports", [])
         except (requests.RequestException, ValueError) as exc:
             st.error(f"历史报告读取失败：{exc}")
-    reports = st.session_state.get("report_list", [])
+    reports = [latest_report(item) for item in st.session_state.get("report_list", [])
+               if not selected_task or item.get("task_id") == selected_task]
+    selected_report = None
     if reports:
-        history_map = {report["report_id"]: latest_report(report) for report in reports}
-        selected_report = st.selectbox(
-            "选择报告", list(history_map),
-            format_func=lambda report_id: f"{report_id} · {history_map[report_id].get('student_id') or '未提供学号'} · {score_label(history_map[report_id])}",
-        )
-        if history_map[selected_report].get("error"):
+        pending = sum(report.get("status") == "needs_review" for report in reports)
+        st.caption(f"{len(reports)} 份答卷，{pending} 份等待人工处理")
+        review_filter = st.radio("查看状态", ["全部", "待人工处理", "已有建议分", "已复核"],
+                                 horizontal=True, key="history_status")
+        statuses = {"待人工处理": "needs_review", "已有建议分": "graded", "已复核": "reviewed"}
+        visible = [r for r in reports if review_filter == "全部" or r.get("status") == statuses[review_filter]]
+        visible.sort(key=lambda report: report.get("status") != "needs_review")
+        history_map = {report["report_id"]: report for report in visible}
+        if history_map:
+            def report_label(report_id):
+                item = history_map[report_id]
+                return f"{item.get('filename') or item.get('student_id') or report_id} · {score_label(item)}"
+
+            selected_report = st.selectbox("选择答卷", list(history_map), format_func=report_label,
+                                           key="history_choice")
+        else:
+            st.caption("当前筛选下没有答卷。")
+        if selected_report and history_map[selected_report].get("error"):
             st.error(history_map[selected_report]["error"])
-        if st.button("打开报告", key="load_report"):
+        if selected_report and st.button("打开报告", key="load_report"):
             try:
                 loaded = api_json("GET", f"/reports/{quote(selected_report, safe='')}")
                 st.session_state["history_report"] = loaded
@@ -570,11 +648,9 @@ with tab_history:
             except (requests.RequestException, ValueError) as exc:
                 st.error(f"报告加载失败：{exc}")
     elif "report_list" in st.session_state:
-        empty_state("还没有评阅记录", "完成第一份作业批改后，报告会保存在这里，方便随时回看与复核。", "▤")
+        st.info("还没有评阅记录。")
     else:
-        empty_state("让每一次反馈都有记录", "点击“刷新历史报告”读取本机记录，查看作答原件与完整评阅过程。", "▤")
-    if st.session_state.get("history_report"):
+        st.info("点击「刷新历史报告」查看待复核答卷。")
+    if selected_report and st.session_state.get("history_report", {}).get("report_id") == selected_report:
         report = st.session_state.history_report
         render_report(report, f"history_{report.get('report_id', 'result')}")
-
-st.markdown('<div class="app-footer">CONTROL LAB &nbsp; / &nbsp; 以教材为依据，以教师复核为准。</div>', unsafe_allow_html=True)

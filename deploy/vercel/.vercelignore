@@ -1,0 +1,13 @@
+node_modules/
+.git/
+.vercel/
+.env
+.env.*
+*.log
+*.sqlite*
+*.db
+*.pem
+*.key
+*.zip
+private/*
+!private/course-code.tar.gz

@@ -23,6 +23,8 @@ def provider_error_hint(error: Exception) -> str | None:
         return "模型服务账户欠费或额度状态异常，请检查账户后重试。"
     if code in {"invalidapikey", "invalid_api_key"} or status == 401:
         return "模型服务身份验证失败，请检查 API 密钥和访问权限后重试。"
+    if code == "model_not_found":
+        return "当前账户无法使用配置的模型，请在服务端核对模型名称和开通地区。"
     if status == 429:
         return "模型服务请求受限，请稍后重试并检查调用额度。"
     if isinstance(error, (TimeoutError, ConnectionError, APIConnectionError, httpx.TransportError)):

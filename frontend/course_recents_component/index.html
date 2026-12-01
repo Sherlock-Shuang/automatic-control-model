@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>本设备最近记录</title></head><body>
+<script>
+"use strict";
+const scope = "course-recents-v1:" + location.pathname.split("/component/")[0];
+const send = (type, data) => parent.postMessage({isStreamlitMessage: true, type, ...data}, location.origin);
+let database, channel, currentCommand, lastValue, chain = Promise.resolve();
+
+function openDatabase() {
+  if (!database) database = new Promise((resolve, reject) => {
+    const request = indexedDB.open(scope, 1);
+    request.onupgradeneeded = () => request.result.createObjectStore("recent");
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  return database;
+}
+
+// One read/write transaction per edit keeps tabs from overwriting each other's entries.
+async function synchronize(command) {
+  const db = await openDatabase();
+  const state = await new Promise((resolve, reject) => {
+    const tx = db.transaction("recent", "readwrite");
+    const store = tx.objectStore("recent");
+    const request = store.get("list");
+    let data, changed = false;
+    request.onsuccess = () => {
+      data = request.result || {epoch: "initial", items: [], applied: []};
+      if (!command || data.applied.includes(command.id) ||
+          (command.epoch != null && data.epoch !== command.epoch)) return;
+      if (command.kind === "clear") {
+        data.items = [];
+        data.epoch = command.id;
+      } else if (command.kind === "remember") {
+        const combined = [...command.items, ...data.items];
+        const seen = new Set();
+        data.items = combined.filter(([token, title]) => {
+          if (seen.has(token) || !/^[\w-]{43}$/.test(token) || typeof title !== "string") return false;
+          seen.add(token);
+          return true;
+        }).slice(0, 12);
+      } else return;
+      data.applied = [...data.applied.slice(-31), command.id];
+      store.put(data, "list");
+      changed = true;
+    };
+    tx.oncomplete = () => resolve({data, changed});
+    tx.onerror = tx.onabort = () => reject(tx.error);
+  });
+  if (state.changed) channel?.postMessage("updated");
+  publish({epoch: state.data.epoch, items: state.data.items, ack: command?.id || null});
+}
+function publish(value) {
+  const serialized = JSON.stringify(value);
+  if (serialized === lastValue) return;
+  lastValue = serialized;
+  send("streamlit:setComponentValue", {value, dataType: "json"});
+}
+function refresh() {
+  const command = currentCommand;
+  chain = chain.then(() => synchronize(command)).catch(() => publish({available: false}));
+}
+try {
+  channel = new BroadcastChannel(scope);
+  channel.onmessage = refresh;
+} catch (_) { /* Browsers without notifications refresh on the next interaction. */ }
+window.addEventListener("message", event => {
+  if (event.source !== parent || event.origin !== location.origin || event.data?.type !== "streamlit:render") return;
+  currentCommand = event.data.args.command;
+  refresh();
+  send("streamlit:setFrameHeight", {height: 0});
+});
+send("streamlit:componentReady", {apiVersion: 1});
+</script></body></html>

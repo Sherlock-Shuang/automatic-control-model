@@ -1,0 +1,28 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "buildCommand": "npm run build",
+  "outputDirectory": "public",
+  "functions": {
+    "api/*.js": { "maxDuration": 300, "includeFiles": "private/course-code.tar.gz" },
+    "api/queues/idle.js": {
+      "maxDuration": 120,
+      "includeFiles": "private/course-code.tar.gz",
+      "experimentalTriggers": [
+        { "type": "queue/v2beta", "topic": "course-idle", "retryAfterSeconds": 15, "maxConcurrency": 1 }
+      ]
+    },
+    "api/queues/grading.js": {
+      "maxDuration": 300,
+      "includeFiles": "private/course-code.tar.gz",
+      "experimentalTriggers": [
+        { "type": "queue/v2beta", "topic": "course-grading", "retryAfterSeconds": 15, "maxConcurrency": 1 }
+      ]
+    }
+  },
+  "rewrites": [
+    { "source": "/", "destination": "/api/student" },
+    { "source": "/student", "destination": "/api/student" },
+    { "source": "/teacher", "destination": "/api/teacher" }
+  ]
+}

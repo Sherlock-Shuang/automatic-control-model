@@ -1,0 +1,76 @@
+{
+	admin off
+	auto_https off
+}
+
+(course_headers) {
+	header {
+		Cache-Control "private, no-store"
+		Referrer-Policy "no-referrer"
+	}
+}
+
+:{$PORT:8080} {
+	import course_headers
+	@grading_worker {
+		method POST
+		path /course-jobs/validate /course-jobs/step /course-jobs/idle
+	}
+	handle @grading_worker {
+		request_body {
+			max_size 4KB
+		}
+		reverse_proxy 127.0.0.1:8000
+	}
+	handle /course-native/* {
+		reverse_proxy 127.0.0.1:8000 {
+			flush_interval -1
+		}
+	}
+	handle /teacher/* {
+		route {
+			basicauth bcrypt teacher {
+				teacher {$COURSE_TEACHER_PASSWORD_HASH}
+			}
+			forward_auth 127.0.0.1:8000 {
+				uri /course-internal/legacy
+				header_up -Authorization
+			}
+			@download {
+				method GET
+				path_regexp files ^/teacher/download/tasks/[^/]+/(originals/(question|answer)|grades\.csv)$
+			}
+			handle @download {
+				uri replace /teacher/download/ /api/ 1
+				reverse_proxy 127.0.0.1:8000 {
+					header_up -Authorization
+				}
+			}
+			handle /teacher/download* {
+				respond 404
+			}
+			handle {
+				reverse_proxy 127.0.0.1:8501 {
+					header_up -Authorization
+				}
+			}
+		}
+	}
+	handle /student/* {
+		route {
+			basicauth bcrypt student {
+				student {$COURSE_STUDENT_PASSWORD_HASH}
+			}
+			forward_auth 127.0.0.1:8000 {
+				uri /course-internal/legacy
+				header_up -Authorization
+			}
+			reverse_proxy 127.0.0.1:8502 {
+				header_up -Authorization
+			}
+		}
+	}
+	handle {
+		respond 404
+	}
+}

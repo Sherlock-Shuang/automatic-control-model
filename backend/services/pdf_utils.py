@@ -3,6 +3,8 @@ PDF 工具模块：将 PDF 文件转换为图片，支持批量处理学生作�
 """
 import base64
 import io
+from pathlib import PureWindowsPath
+import re
 import fitz  # PyMuPDF
 
 
@@ -95,15 +97,10 @@ def get_pdf_page_count(pdf_bytes: bytes) -> int:
     return count
 
 
-def extract_student_id_from_filename(filename: str) -> str:
-    """
-    从文件名中提取学生学号。
-    支持格式：U202115226-贾惠云.pdf -> U202115226
-    """
-    if "-" in filename:
-        return filename.split("-")[0]
-    if "_" in filename:
-        return filename.split("_")[0]
-    # 去掉扩展名
-    name = filename.rsplit(".", 1)[0]
-    return name
+def extract_student_id_from_filename(filename: str) -> str | None:
+    """Only record an unambiguous course-style ID, e.g. U202115226-姓名.pdf."""
+    stem = PureWindowsPath(filename).stem
+    ids = {value.upper() for value in re.findall(
+        r"(?<![a-zA-Z0-9])([uU]?20[0-9]{7})(?![a-zA-Z0-9])", stem
+    )}
+    return ids.pop() if len(ids) == 1 else None

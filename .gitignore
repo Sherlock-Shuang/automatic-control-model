@@ -1,9 +1,16 @@
 # ========== 环境与密钥 ==========
-.env
-.env.local
+.env*
+!.env.example
+.vercel/
+.streamlit/secrets.toml
+*.pem
+*.key
+*.p12
+*.pfx
 
 # ========== Python ==========
 __pycache__/
+.pytest_cache/
 *.py[cod]
 *.egg-info/
 dist/
@@ -17,11 +24,14 @@ env/
 chroma_db/
 output/
 
-# 本地项目资料仅用于研究和评测，不随代码提交
+# 课程原件、学生资料、比赛材料和本机生成的文件
 /项目资料/
+/.codex-finalizer/
+/*_mp4_script.md
 /自动控制原理.md
 /自动控制原理.pdf
 /.uploads/
+/backend/services/data/nyquist_review.json
 
 # Local datasets, fixed examples and historical one-off ingestion scripts.
 /chroma_db_bak/
@@ -32,10 +42,13 @@ output/
 /local_process_images.py
 /process_images_to_db.py
 
-# Evaluation tooling and records stay local for this code-only distribution.
-/tests/
+# 分享离线回归用例。实机模型评测程序、配套用例及本地测试资料单独保存。
+/tests/*
+!/tests/test_*.py
+/tests/test_live_evaluation.py
 /scripts/evaluate_live.py
-/requirements-dev.txt
+/scripts/evaluate_course_retrieval.py
+/scripts/course_retrieval_baseline.md
 
 # ========== macOS ==========
 .DS_Store

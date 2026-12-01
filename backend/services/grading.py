@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from backend.models.schemas import ExtractedStep, GradingReportItem, GradingReportResponse
 from backend.services.ai_pipeline import (
     node_a_extract_steps_async, node_b_logic_matcher_async, node_c_rag_feedback_async,
+    transcribe_reference_page_async,
 )
 from backend.services.local_db import similarity_search
 from backend.services.pdf_utils import pdf_to_images
@@ -79,6 +80,39 @@ def _prepare_pages(file_bytes, filename):
         output = io.BytesIO()
         background.convert("RGB").save(output, format="JPEG", quality=95)
         return [output.getvalue()]
+
+
+class ReferenceTranscriptionError(RuntimeError):
+    """Page-specific, user-facing message without the provider response body."""
+
+
+async def transcribe_teacher_document(file_bytes: bytes, filename: str, *, question: bool) -> tuple[str, int]:
+    label = "作业原题" if question else "标准答案"
+    if not file_bytes or len(file_bytes) > MAX_FILE_BYTES:
+        raise ValueError("文件不能为空且不能超过 20 MB。")
+    try:
+        pages = await asyncio.to_thread(_prepare_pages, file_bytes, filename)
+    except Exception as exc:
+        raise ValueError(f"{label}文件无法读取，请检查图片或 PDF（最多 {MAX_PAGES} 页）。") from exc
+
+    semaphore = asyncio.Semaphore(PAGE_CONCURRENCY)
+
+    async def transcribe(page, image):
+        async with semaphore:
+            try:
+                return await transcribe_reference_page_async(base64.b64encode(image).decode("ascii"), question=question)
+            except Exception as exc:
+                hint = provider_error_hint(exc) or "请检查视觉模型服务后重试。"
+                raise ReferenceTranscriptionError(f"{label}第 {page} 页识别失败。{hint}") from exc
+
+    texts = await asyncio.gather(*(transcribe(i, image) for i, image in enumerate(pages, 1)),
+                                 return_exceptions=True)
+    for text in texts:
+        if isinstance(text, BaseException):
+            raise text
+    if all(text.strip() in {"", "[空白页]"} for text in texts):
+        raise ValueError(f"未识别到{label}内容，请检查上传的文件。")
+    return "\n\n".join(texts), len(pages)
 
 
 def _review(report, reasons):
@@ -162,7 +196,7 @@ def validate_grades(raw, rubric, extracted_steps):
     return sorted(details, key=lambda item: list(expected).index(item.step_id))
 
 
-async def grade_submission(task, file_bytes: bytes, filename: str, student_id: str):
+async def grade_submission(task, file_bytes: bytes, filename: str, student_id: str | None):
     report = GradingReportResponse(
         task_id=task.task_id, student_id=student_id,
         max_score=float(sum(Decimal(str(item.points)) for item in task.rubric)),

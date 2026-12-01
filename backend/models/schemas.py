@@ -1,10 +1,10 @@
 """Validated contracts for suggested grades and teacher review."""
 from datetime import datetime, timezone
 import math
-from typing import Any, Dict, List, Literal, Optional
+from typing import Annotated, Any, Dict, List, Literal, Optional
 from uuid import uuid4
 
-from pydantic import BaseModel, Field, StrictBool, StrictInt, field_validator, model_validator
+from pydantic import BaseModel, Field, StrictBool, StrictInt, StringConstraints, field_validator, model_validator
 
 
 class RubricItem(BaseModel):
@@ -18,6 +18,16 @@ class RubricItem(BaseModel):
         if not value.strip():
             raise ValueError("评分项描述不能为空")
         return value.strip()
+
+
+class RubricDraftRequest(BaseModel):
+    question_text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+    standard_answer: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
+class RubricDraftResponse(BaseModel):
+    rubric: list[RubricItem]
+    note: str
 
 
 class TaskCreateRequest(BaseModel):
@@ -42,6 +52,18 @@ class TaskCreateRequest(BaseModel):
         if not math.isfinite(sum(item.points for item in self.rubric)):
             raise ValueError("评分总分必须为有限数值")
         return self
+
+
+class TaskOriginal(BaseModel):
+    filename: str
+    digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+    mime: Literal["application/pdf", "image/png", "image/jpeg"]
+
+
+class SavedTask(TaskCreateRequest):
+    originals: Dict[Literal["question", "answer"], TaskOriginal] = Field(default_factory=dict)
+    # Commit the upload receipt in the same atomic file write as the task itself.
+    save_receipts: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
 
 
 class ExtractedStep(BaseModel):
@@ -137,6 +159,7 @@ class BatchGradingSummary(BaseModel):
     max_score: Optional[float] = None
     min_score: Optional[float] = None
     errors: List[Dict[str, Any]] = Field(default_factory=list)
+    history_warning: Optional[str] = None
 
 
 class BatchGradingResponse(BaseModel):

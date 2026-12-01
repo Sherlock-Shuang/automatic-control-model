@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer"><title>教师工作台 · 自动控制原理</title>
+<link rel="stylesheet" href="./teacher.css"><script type="module" src="./teacher.js"></script></head>
+<body><aside><div class="brand"><span aria-hidden="true">∫</span><div><b>自动控制原理</b><small>课程智能助教</small></div></div>
+<nav aria-label="教师工作台">
+<button type="button" data-tab="grading" aria-current="page"><svg viewBox="0 0 24 24"><path d="M5 4h10v6M5 4v16h14v-6M10 15l2.8-.6 7.5-7.5-2.1-2.1-7.5 7.5z"/></svg>作业评阅</button>
+<button type="button" data-tab="library"><svg viewBox="0 0 24 24"><path d="M3 6q5-3 9 0 4-3 9 0v13q-5-3-9 0-4-3-9 0zM12 6v13"/></svg>课程资料</button>
+<button type="button" data-tab="feedback"><svg viewBox="0 0 24 24"><path d="M20 15q0 2-2 2H9l-5 4v-4H3V4h17zM7 8h9M7 12h6"/></svg>课堂反馈</button>
+<button type="button" data-tab="evaluation"><svg viewBox="0 0 24 24"><path d="M3 4v16h18M7 16v-5m5 5V6m5 10V9"/></svg>问答评测</button></nav>
+<div class="role">教师工作台</div></aside>
+<main><header><p class="context">自动控制原理 <span>／</span> 教师工作台</p><h1 id="page-title">作业评阅</h1></header>
+<p id="status" role="status" aria-live="polite" hidden></p>
+
+<section id="grading" aria-label="作业评阅">
+<article><div class="head"><h2>本次作业</h2><button id="reload-tasks" class="subtle">刷新</button></div>
+<div class="line"><select id="tasks" aria-label="选择本次作业"><option value="">新建作业</option></select><button id="new-task">新建作业</button></div>
+<div id="assignment-files" class="links"></div>
+<details id="prepare" open><summary>准备作业与评分标准</summary>
+<div class="uploads"><label class="upload">作业原题<input id="question-file" type="file" accept=".jpg,.jpeg,.png,.pdf"></label>
+<label class="upload">标准答案<input id="answer-file" type="file" accept=".jpg,.jpeg,.png,.pdf"></label></div>
+<div class="actions"><button id="recognize" class="primary">识别原件并生成评分草稿</button><button id="manual">手动填写或修改</button></div>
+<div id="draft" hidden><label>作业名称<input id="task-title" maxlength="200"></label>
+<div class="columns"><label>题干<textarea id="question" rows="5"></textarea></label>
+<label>标准答案<textarea id="answer" rows="5"></textarea></label></div>
+<h3>评分细则</h3><div id="rubric"></div><p id="rubric-note" class="muted"></p>
+<div class="actions"><button id="add-item">添加评分项</button><button id="save-task" class="primary">确认作业，进入批改</button></div></div></details></article>
+<div id="grading-area" hidden><article><h2>全班答卷</h2>
+<label class="upload">选择学生答卷<input id="submissions" type="file" accept=".jpg,.jpeg,.png,.pdf" multiple>
+<span class="hint">可一次选择多份，每份答卷一个 JPG、PNG 或 PDF 文件，最大 20 MB。</span></label>
+<div class="actions"><button id="grade" class="primary">上传并交给后台批改</button><label class="inline"><input type="checkbox" id="regrade">重新批改已处理的答卷</label></div>
+<p id="batch-transfer" class="transfer" role="status" hidden></p></article>
+<article><div class="head"><h2>后台批改进度</h2><button id="batches-refresh">刷新进度</button></div>
+<p id="batch-empty" class="hint">本次作业还没有提交批改。</p><div id="batch-panel" hidden>
+<label>提交记录<select id="batch-history"></select></label>
+<div class="batch-head"><strong id="batch-state"></strong><span id="batch-count"></span></div>
+<progress id="batch-progress" aria-label="批改进度"></progress><p id="batch-counts" class="hint"></p>
+<div id="batch-actions" class="actions"></div><details id="batch-details"><summary>逐份进度</summary>
+<ol id="batch-items" class="batch-items"></ol></details></div><p id="batch-error" class="hint" role="status" hidden></p></article>
+<article><div class="head"><h2>评阅记录</h2><div class="actions"><button id="reports-refresh">刷新</button><button id="grade-csv">导出成绩表</button></div></div>
+<div id="reports"></div><div id="report-detail" hidden></div></article></div></section>
+
+<section id="library" aria-label="课程资料" hidden><article><h2>发布资料</h2><div class="switch" aria-label="资料类别">
+<button data-kind="materials" aria-pressed="true">课件与讲义</button><button data-kind="audio">录音与视频</button><button data-kind="subtitles">已有字幕</button></div>
+<label class="upload"><span id="library-file-label">选择课件或讲义</span><input type="file" id="library-file" accept=".pptx,.pdf,.md,.txt"></label>
+<label class="inline" id="ocr-label"><input id="ocr" type="checkbox">识读图片与扫描页</label><p id="upload-help" class="hint"></p>
+<button class="primary" id="library-publish">发布课件</button></article>
+<article><div class="head"><h2>资料库</h2><button id="library-refresh">刷新</button></div><div id="materials"></div>
+<h3>课堂录音与字幕</h3><select id="recordings" aria-label="选择课堂录音"></select><div id="cues"></div>
+<div class="foot"><span id="index-count"></span><button id="index">更新语义索引</button></div></article></section>
+
+<section id="feedback" aria-label="课堂反馈" hidden><article><h2>收集课堂反馈</h2><label>本次课堂主题<input id="lesson-title" placeholder="例如：闭环控制与反馈" maxlength="100"></label>
+<button id="open-lesson" class="primary">开始收集</button><div id="lesson-history"></div></article>
+<article id="lesson-detail" hidden><div class="head"><h2 id="lesson-name">本轮反馈</h2><button id="lesson-refresh">刷新反馈</button></div>
+<div class="class-code"><div><small>学生课堂码</small><strong id="lesson-code"></strong></div><button id="copy-code">复制课堂码</button></div>
+<div class="actions"><button id="copy-owner">复制教师管理链接</button><button id="feedback-csv">导出反馈表</button><button id="close-lesson">结束收集</button></div>
+<h3 id="response-count">学生反馈</h3><div id="entries"></div><h3>后续教学安排</h3><label>安排<select id="action"></select></label>
+<label>给学生的说明<textarea id="announcement" rows="2" maxlength="500"></textarea></label><button id="publish-lesson" class="primary">发布给本轮学生</button></article></section>
+
+<section id="evaluation" aria-label="问答评测" hidden><article><h2>导入学生问答</h2><label class="upload">学生端导出的评测样本<input type="file" accept=".json" id="samples"></label>
+<button class="primary" id="import-samples">导入本批样本</button></article>
+<article><div class="head"><h2>核对检索与回答</h2><button id="eval-refresh">刷新</button></div>
+<div class="columns"><label>评测批次<select id="eval-group"></select></label><label>回答模式<select id="eval-mode"></select></label></div><div id="metrics"></div>
+<label>选择问答<select id="sample-list"></select></label><div id="sample-review"></div>
+<div class="actions"><button id="eval-summary">下载评测小结</button><button id="eval-export">导出评测明细</button></div></article></section>
+</main></body></html>
