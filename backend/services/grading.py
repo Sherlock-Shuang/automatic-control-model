@@ -5,6 +5,7 @@ from decimal import Decimal
 from functools import partial
 import io
 import json
+import re
 from pathlib import Path
 
 from PIL import Image, ImageOps
@@ -58,10 +59,10 @@ def parse_model_json(raw):
                       parse_constant=_reject_json_constant)
 
 
-def _prepare_pages(file_bytes, filename):
+def _prepare_pages(file_bytes, filename, *, first_only=False):
     suffix = Path(filename).suffix.lower()
     if suffix == ".pdf":
-        images = pdf_to_images(file_bytes, dpi=150)
+        images = pdf_to_images(file_bytes, dpi=150, first_only=first_only)
         if not images or len(images) > MAX_PAGES:
             raise ValueError(f"PDF 必须包含 1 至 {MAX_PAGES} 页")
         return images
@@ -84,6 +85,10 @@ def _prepare_pages(file_bytes, filename):
 
 class ReferenceTranscriptionError(RuntimeError):
     """Page-specific, user-facing message without the provider response body."""
+
+
+def preview_reference(file_bytes, filename):
+    return _prepare_pages(file_bytes, filename, first_only=True)[0]
 
 
 async def transcribe_teacher_document(file_bytes: bytes, filename: str, *, question: bool) -> tuple[str, int]:
@@ -147,6 +152,8 @@ def _parse_page(raw, page_number, offset):
         payload = payload.get("steps")
     elif isinstance(payload, list):
         reasons.append(f"第 {page_number} 页使用旧识别格式，缺少质量状态，请教师复核。")
+    if payload == [] and reasons:
+        return [], reasons
     if not isinstance(payload, list) or not payload:
         raise ValueError("未提取到学生作答步骤")
     steps = []
@@ -216,8 +223,29 @@ async def grade_submission(task, file_bytes: bytes, filename: str, student_id: s
 
     async def extract(image):
         async with semaphore:
-            return await node_a_extract_steps_async(
-                base64.b64encode(image).decode("ascii"), mime_type="image/jpeg")
+            encoded = base64.b64encode(image).decode("ascii")
+            raw = await node_a_extract_steps_async(encoded, mime_type="image/jpeg")
+            try:
+                first = parse_model_json(raw)
+                if not isinstance(first, dict) or first.get("needs_review") is not True or first.get("teacher_annotations_present") is not False:
+                    return raw
+                notes = first.get("review_reasons")
+                if not isinstance(notes, list) or not notes or not all(isinstance(n, str) and re.search(
+                    r"结论|计算错误|逻辑矛盾|数学错误|答案矛盾|自相矛盾", n
+                ) for n in notes):
+                    return raw
+                steps, _ = _parse_page(raw, 1, 0)
+                if not steps:
+                    return raw
+                # Re-read the original without suggesting a correct answer. Keep the first
+                # review decision unless both readings agree and the second is fully legible.
+                second = await node_a_extract_steps_async(encoded, mime_type="image/jpeg", verify_legibility=True)
+                verified, problems = _parse_page(second, 1, 0)
+                if verified == steps and not problems:
+                    return second
+            except Exception:
+                pass  # The normal validation below still checks every field of the first result.
+            return raw
 
     pages_raw = await asyncio.gather(*(extract(page) for page in pages), return_exceptions=True)
     reasons = []

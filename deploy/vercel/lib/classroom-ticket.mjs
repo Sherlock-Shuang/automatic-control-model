@@ -32,6 +32,14 @@ export function hasClassroomSession(headers, role, origin, hash) {
   return claims?.r === role && claims.a === origin && Number.isSafeInteger(claims.e) && claims.e > seconds();
 }
 
+function acceptsTrialInvite(role, authorization, env) {
+  const expected = env['COURSE_' + role.toUpperCase() + '_INVITE_TOKEN'];
+  const supplied = typeof authorization === 'string' && /^CourseInvite ([A-Za-z0-9_-]{43})$/.exec(authorization);
+  if (!expected || !/^[A-Za-z0-9_-]{43}$/.test(expected) || !supplied ||
+      env.COURSE_STUDENT_INVITE_TOKEN === env.COURSE_TEACHER_INVITE_TOKEN) return false;
+  return timingSafeEqual(Buffer.from(expected), Buffer.from(supplied[1]));
+}
+
 export function classroomTicket(wake = wakeCourse) {
   return async (req, res) => {
     const reply = (status, data) => {
@@ -40,7 +48,7 @@ export function classroomTicket(wake = wakeCourse) {
     };
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Cache-Control', 'private, no-store');
-    res.setHeader('Vary', 'Origin, Cookie, Authorization');
+    res.setHeader('Vary', 'Origin, Cookie, Authorization, X-Course-Session');
     if (req.method !== 'POST') { res.setHeader('Allow', 'POST'); return reply(405, {}); }
     const role = new URL(req.url, 'http://localhost').searchParams.get('role');
     if (!roles.has(role)) return reply(404, {});
@@ -53,11 +61,22 @@ export function classroomTicket(wake = wakeCourse) {
       const secret = signingSecret(hash, 'browser-session');
       const cookie = '__Host-course_' + role;
       const now = seconds();
-      if (!hasClassroomSession(req.headers, role, ui, hash)) {
-        if (!await authenticated(role, req.headers.authorization, config)) return reply(401, {error:'请输入课程密码。'});
-        const ticket = signClaims({r:role, a:ui, e:now+36000, n:randomBytes(12).toString('hex')}, secret);
-        res.setHeader('Set-Cookie', cookie+'='+ticket+'; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=36000');
+      const trial = process.env.COURSE_TRIAL_INVITES === '1';
+      const invited = trial && acceptsTrialInvite(role, req.headers.authorization, process.env);
+      if (invited || !hasClassroomSession(req.headers, role, ui, hash)) {
+        if (trial) {
+          if (!invited) {
+            return reply(401, {access:'invite', error:'请打开对应的课程试用链接。'});
+          }
+        } else if (!await authenticated(role, req.headers.authorization, config)) {
+          return reply(401, {error:'请输入课程密码。'});
+        }
+        const lifetime = trial ? 30 * 24 * 60 * 60 : 10 * 60 * 60;
+        const ticket = signClaims({r:role, a:ui, e:now+lifetime, n:randomBytes(12).toString('hex')}, secret);
+        res.setHeader('Set-Cookie', cookie+'='+ticket+'; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age='+lifetime);
       }
+      // A newly opened invitation can clean its URL and reload without spending Sandbox time.
+      if (req.headers['x-course-session'] === 'redeem') return reply(200, {authenticated: true});
       const origin = new URL(await wake(config));
       if (origin.protocol !== 'https:' || !origin.hostname.endsWith('.vercel.run') || origin.origin+'/' !== origin.href) {
         throw Error('Unexpected worker address');

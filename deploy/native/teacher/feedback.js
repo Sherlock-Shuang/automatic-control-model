@@ -5,7 +5,7 @@ function history() {
   try { return JSON.parse(localStorage.getItem(stored) || '[]'); } catch { return []; }
 }
 const link = new URL(location.href);
-let owner = link.hash.startsWith('#feedback_manage=') ? link.hash.slice(17) : link.searchParams.get('feedback_manage') || '';
+let owner = new URLSearchParams(link.hash.slice(1)).get('feedback_manage') || link.searchParams.get('feedback_manage') || '';
 export const hasManagementLink = Boolean(owner);
 if (!owner) owner = history()[0]?.owner || '';
 const headers = (token = owner) => ({'X-Classroom-Owner':token});

@@ -1,0 +1,22 @@
+dialog.quick-dialog {
+  position:fixed; inset:clamp(44px,15dvh,150px) 0 auto; margin:0 auto;
+  width:min(530px,calc(100vw - 30px)); max-width:100%; height:auto; max-height:72dvh;
+  font-family:var(--font-ui); box-sizing:border-box; overflow:hidden; padding:0; color:var(--color-text-primary); background:var(--color-bg-overlay);
+  border:1px solid var(--color-border-default); border-radius:16px; box-shadow:0 18px 80px #25231f30;
+}
+.quick-dialog::backdrop { background:rgb(43 41 36 / 25%); }
+.quick-dialog .quick-bar {display:flex; align-items:center; gap:12px; padding:13px 16px; border-bottom:1px solid var(--color-border-subtle)}
+.quick-bar svg {width:20px; height:20px; flex:none; fill:none; stroke:var(--color-text-secondary); stroke-width:1.8; stroke-linecap:round}
+.quick-dialog .quick-bar input {min-width:0; flex:1; margin:0; border:none; border-radius:0; background:transparent; color:inherit; outline:none; padding:6px 0; font:inherit; font-size:16px}
+.quick-dialog .quick-close {flex:none; padding:5px 8px; font:inherit; font-size:13px; color:var(--color-text-secondary); background:transparent; border:1px solid var(--color-border-default); border-radius:6px; cursor:pointer}
+.quick-dialog .quick-options {max-height:calc(72dvh - 68px); overflow-y:auto; overscroll-behavior:contain; padding:6px}
+.quick-options:empty {display:none}
+.quick-group {padding:10px 12px 5px; color:var(--color-text-secondary); font-size:12px}
+.quick-options [role=option] {display:flex; align-items:center; gap:10px; padding:9px 12px; min-height:38px; border-radius:7px; cursor:pointer; font-size:14px}
+.quick-options svg {width:17px; height:17px; stroke:currentColor; fill:none; stroke-width:1.65; stroke-linecap:round; stroke-linejoin:round}
+.quick-options [role=option]:hover {background:var(--color-bg-raised)}
+.quick-options [aria-selected=true] {background:var(--color-bg-sidebar)}
+.quick-options span {overflow-wrap:anywhere}
+.quick-options kbd {margin-left:auto; visibility:hidden; font:14px/1 var(--font-ui); color:var(--color-text-secondary)}
+.quick-options [aria-selected=true] kbd {visibility:visible}
+.quick-empty {padding:20px; margin:0; color:var(--color-text-secondary); font-size:14px}

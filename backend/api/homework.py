@@ -1,5 +1,6 @@
 """Local homework API with shared grading, recoverable reports, and teacher review."""
 import asyncio
+from datetime import datetime, timezone
 from hashlib import sha256
 import json
 import os
@@ -19,7 +20,7 @@ from backend.models.schemas import (
     ReviewRequest, RubricDraftRequest, RubricDraftResponse, SavedTask, TaskCreateRequest,
 )
 from backend.services.grading import (
-    MAX_FILE_BYTES, ReferenceTranscriptionError, grade_submission, transcribe_teacher_document,
+    MAX_FILE_BYTES, ReferenceTranscriptionError, grade_submission, preview_reference, transcribe_teacher_document,
 )
 from backend.services.pdf_utils import extract_student_id_from_filename
 from backend.services import assignment_files, grading_batches, grading_requests, report_store
@@ -137,6 +138,16 @@ async def transcribe_assignment(file: UploadFile = File(...)):
     return await _teacher_document(file, question=True)
 
 
+@router.post("/assignment/preview")
+async def reference_preview(file: UploadFile = File(...)):
+    data = await _read_upload(file)
+    try:
+        image = await asyncio.to_thread(preview_reference, data, file.filename)
+    except (OSError, ValueError, RuntimeError, DecompressionBombError) as exc:
+        raise HTTPException(422, "原件首页无法读取，请检查图片或 PDF 后再上传。") from exc
+    return Response(image, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
 @router.post("/assignment/rubric-draft", response_model=RubricDraftResponse)
 async def draft_rubric(request: RubricDraftRequest):
     return await prepare_rubric(request.question_text, request.standard_answer)
@@ -249,13 +260,16 @@ def task_teaching_summary(task_id: str):
 def export_task_grades(task_id: str):
     task = _get_task(task_id)
     try:
-        reports, failures = report_store.task_grade_rows(task_id)
+        reports, failures, pending = report_store.grade_snapshot(task_id)
     except (OSError, ValueError, KeyError) as exc:
         raise HTTPException(status_code=500, detail="无法读取完整成绩记录，请检查本地报告目录。") from exc
     filename = "".join("_" if ch in '<>:"/\\|?*' or ord(ch) < 32 else ch for ch in task.title[:65])
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    label = "处理中" if pending else "成绩表"
     return Response(
         grade_csv(reports, failures, task_title=task.title), media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": "attachment; filename*=UTF-8''" + quote(filename + "_成绩表.csv", safe=""),
+        headers={"Content-Disposition": "attachment; filename*=UTF-8''" + quote(f"{filename}_{label}_{stamp}.csv", safe=""),
+                 "X-Course-Grade-Pending": str(pending), "X-Course-Grade-Reports": str(len(reports)),
                  "Cache-Control": "no-store"},
     )
 

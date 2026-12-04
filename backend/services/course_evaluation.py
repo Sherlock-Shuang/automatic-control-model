@@ -11,7 +11,7 @@ import sqlite3
 
 
 SCHEMA = "course.qa-evaluation.v1"
-MODES = {"model": "模型问答", "local": "本地摘答", "fallback": "模型失败后摘答"}
+MODES = {"model": "模型问答", "local": "本地摘答", "fallback": "模型失败后摘答", "calculated": "公式计算"}
 JUDGEMENTS = {"grounded": "回答有据", "hallucinated": "含无依据的断言", "abstained": "未给出实质回答"}
 
 

@@ -61,6 +61,14 @@ def material_original(identity: str):
                     headers={"Content-Disposition": "attachment; filename*=UTF-8''" + quote(title, safe="")})
 
 
+@router.get("/materials/{identity}/units/{unit}")
+def material_unit(identity: str, unit: int):
+    source = course_materials.unit_source(identity, unit)
+    if source is None:
+        raise HTTPException(404, "找不到这页课件。")
+    return source
+
+
 @router.post("/materials/index")
 def update_index():
     from backend.services.material_retrieval import build_index

@@ -1,15 +1,110 @@
-import {el, enc, node, action, bind, changed, choices, field, read, post, form, download, notice} from './ui.js';
+import {el, enc, node, action, bind, changed, choices, field, read, request, post, form, download, saveBlob, notice} from './ui.js';
 
-import {bindBatches, hexDigest, refreshBatches, resetBatches, uploadingBatch} from './batches.js';
+import {bindBatches, hexDigest, refreshBatches, resetBatches, unfinishedBatchItems, uploadingBatch} from './batches.js';
+
+import {allowFileDrop, fileProblem} from './grading-files.js';
 
 const lastTask = 'course-teacher-last-assignment';
 const api = '/grading';
 const gradeStatus = {graded: 'AI 已评阅', needs_review: '待教师复核', reviewed: '教师已复核'};
 let tasks = [], selected = '', draftId = '', activeReport = '';
+let draftVersion = 0, dirtyDraft = false, listRequest = 0, suggestedTitle = '';
+let confirmDraftTotal = false;
+let reportsForTask = [], criteriaForTask = [];
 const root = (id = selected) => api + '/tasks/' + enc(id);
 const reportRoot = id => api + '/reports/' + enc(id);
 const taskTitle = () => tasks.find(t => t.task_id === selected)?.title || '作业';
 const scoreText = r => r.total_score == null ? '待定分' : r.total_score + ' / ' + r.max_score + ' 分';
+
+function markWorkflow(step) {
+  el('grading').dataset.stage = step;
+  for (const button of document.querySelectorAll('[data-step]')) {
+    button.disabled = button.dataset.step !== 'prepare' && el('grading-area').hidden;
+    if (button.dataset.step === step) button.setAttribute('aria-current','step');
+    else button.removeAttribute('aria-current');
+  }
+}
+function updateRubricTotal() {
+  const values = [...el('rubric').querySelectorAll('input[type=number]')];
+  const total = values.reduce((sum,input) => sum + (Number(input.value) || 0),0);
+  el('rubric-total').textContent = total > 0 ? '合计 ' + Number(total.toFixed(3)) + ' 分' : '';
+}
+function showOriginal(kind) {
+  const input = el(kind + '-file'), file = input.files[0];
+  const attachment = input.closest('label');
+  const saved = selected && tasks.find(task => task.task_id === selected)?.originals?.[kind];
+  const name = file?.name || saved;
+  el(kind + '-preview').hidden = !file;
+  el(kind + '-file-label').textContent = name || '可拖入文件';
+  const size = attachment.querySelector('.file-size');
+  if (!file) size.textContent = '';
+  else if (file.size < 1024) size.textContent = file.size + ' B';
+  else if (file.size < 1024 ** 2) size.textContent = Math.round(file.size / 1024) + ' KB';
+  else size.textContent = Number((file.size / 1024 ** 2).toFixed(1)) + ' MB';
+  attachment.classList.toggle('has-file', Boolean(name));
+  attachment.querySelector('.attachment-act span').textContent = name ? '更换' : '添加';
+  const count = document.querySelectorAll('.original.has-file').length;
+  el('original-count').textContent = count ? '已添加 ' + count + ' / 2' : '';
+}
+
+function bindOriginalPreview() {
+  const dialog = el('original-preview'), page = el('original-preview-page');
+  let current, url;
+  dialog.addEventListener('close', () => {
+    if (dialog.open) return;
+    current?.abort(); current = null;
+    if (url) URL.revokeObjectURL(url);
+    url = undefined; page.removeAttribute('src'); page.hidden = true;
+  });
+  el('close-original-preview').onclick = () => dialog.close();
+  for (const kind of ['question', 'answer']) {
+    bind(kind + '-preview', async () => {
+      const input = el(kind + '-file'), file = input.files[0];
+      if (!file) return;
+      const attempt = new AbortController();
+      current = attempt;
+      el('original-preview-title').textContent = file.name;
+      const status = el('original-preview-status');
+      status.textContent = '正在读取首页…';
+      dialog.showModal();
+      try {
+        const reply = await request(api + '/assignment/preview', {method:'POST', body:form(input), signal:attempt.signal});
+        const blob = await reply.blob();
+        if (current !== attempt || !dialog.open) return;
+        url = URL.createObjectURL(blob); page.src = url; page.hidden = false;
+        status.textContent = '请核对汉字、公式和配分。若有缺字，可重新导出嵌入字体的 PDF，或上传清晰截图。';
+      } catch (error) {
+        if (current === attempt && dialog.open) status.textContent = error.message;
+      }
+    });
+  }
+}
+
+function matchingTasks() {
+  const term = el('task-search').value.trim().toLocaleLowerCase();
+  return tasks.filter(t => !term || t.title.toLocaleLowerCase().includes(term));
+}
+function showTasks(value = selected) {
+  const search = el('task-search');
+  search.hidden = tasks.length < 8;
+  if (search.hidden) search.value = '';
+  const matches = matchingTasks(), current = tasks.find(t => t.task_id === value);
+  // Keep the current assignment selected while the teacher is typing the next title.
+  const visible = current && !matches.includes(current) ? [current,...matches] : matches;
+  choices(el('tasks'), [['','新作业草稿'], ...visible.map(t => [t.task_id,t.title])], value);
+  el('task-name').textContent = el('tasks').selectedOptions[0].textContent;
+  const note = el('task-search-note');
+  note.hidden = !search.value.trim();
+  note.textContent = note.hidden ? '' : matches.length ? '找到 ' + matches.length + ' 项。按回车打开第一项。' : '没有找到匹配的作业。';
+}
+function switchTask(id) {
+  if (uploadingBatch()) return;
+  el('task-search').value = ''; showTasks(id);
+  return loadTask(id);
+}
+export function findableTasks() {
+  return uploadingBatch() ? [] : tasks.map(t => ({label:t.title, select:() => switchTask(t.task_id)}));
+}
 
 function rubricItem(item = {}) {
   const line = node('div', null, 'rubric-row');
@@ -21,12 +116,15 @@ function rubricItem(item = {}) {
   points.placeholder = '分值'; points.value = item.points ?? '';
   points.setAttribute('aria-label', '满分');
   line.dataset.step = String(item.step_id || '');
-  line.append(desc, points, action('移除', () => line.remove()));
+  line.append(desc, points, action('移除', () => {line.remove(); updateRubricTotal();}));
+  if (item.evidence) line.append(node('small', item.evidence));
   el('rubric').append(line);
 }
-function showRubric(rows = []) {
+function showRubric(rows = [], evidence = {}, confirmTotal = false) {
+  confirmDraftTotal = confirmTotal;
   el('rubric').replaceChildren();
-  (rows.length ? rows : [{}]).forEach(rubricItem);
+  for (const row of rows.length ? rows : [{}]) rubricItem({...row, evidence:evidence[row.step_id]});
+  updateRubricTotal();
 }
 function editedRubric() {
   const rows = [...el('rubric').children];
@@ -40,27 +138,44 @@ function editedRubric() {
 }
 function clearFiles() {
   for (const id of ['question-file','answer-file','submissions']) el(id).value = '';
+  showOriginal('question'); showOriginal('answer');
   el('regrade').checked = false;
 }
 function resetDraft() {
+  draftVersion++; dirtyDraft = false; suggestedTitle = '';
+  el('assignment-editor').disabled = false; el('prepare').hidden = false; el('source-text').open = false;
+  listStatus('');
   selected = ''; draftId = crypto.randomUUID(); activeReport = '';
   resetBatches('');
-  clearFiles(); el('tasks').value = '';
+  clearFiles(); el('tasks').value = ''; el('task-name').textContent = '新作业草稿';
   for (const id of ['task-title','question','answer']) el(id).value = '';
   el('assignment-files').replaceChildren(); el('rubric-note').textContent = '';
   el('draft').hidden = true; el('prepare').open = true;
   el('grading-area').hidden = true; el('report-detail').hidden = true;
   el('report-detail').replaceChildren();
-  showRubric();
+  markWorkflow('prepare'); showRubric();
 }
 async function loadTask(id) {
   if (!id) { localStorage.removeItem(lastTask); resetDraft(); return; }
+  const version = ++draftVersion;
+  dirtyDraft = false; suggestedTitle = '';
+  el('prepare').hidden = true; el('assignment-editor').disabled = false;
+  listStatus('正在打开作业…');
   selected = id; activeReport = ''; resetBatches(id);
   el('reports').replaceChildren(); el('report-detail').hidden = true;
+  el('report-filter').value = ''; el('report-filter-field').hidden = true;
+  reportsForTask = []; criteriaForTask = [];
   el('assignment-files').replaceChildren();
-  el('grading-area').hidden = true; localStorage.setItem(lastTask,id);
-  const data = await read(root(id));
-  if (selected !== id) return;
+  el('grading-area').hidden = true; markWorkflow('prepare'); localStorage.setItem(lastTask,id);
+  let data;
+  try { data = await read(root(id)); }
+  catch (error) {
+    if (version !== draftVersion) return;
+    listStatus('作业暂时没有打开，可以点“刷新”重试。');
+    throw error;
+  }
+  if (version !== draftVersion || selected !== id) return;
+  listStatus(''); el('prepare').hidden = false; el('source-text').open = false;
   draftId = id; clearFiles(); activeReport = '';
   el('task-title').value = data.title;
   el('question').value = data.question_text || '';
@@ -68,19 +183,41 @@ async function loadTask(id) {
   showRubric(data.rubric); el('rubric-note').textContent = '';
   el('draft').hidden = false; el('report-detail').hidden = true;
   el('prepare').open = !data.question_text; el('grading-area').hidden = !data.question_text;
+  markWorkflow(data.question_text ? 'batch-upload' : 'prepare');
   const originals = tasks.find(t => t.task_id === id)?.originals || {};
   el('assignment-files').replaceChildren(...Object.entries(originals).map(([kind, name]) =>
-    action((kind === 'question' ? '作业原题 · ' : '标准答案 · ') + name, () => download(root(id) + '/originals/' + kind, name))));
+    action(kind === 'question' ? '下载原题' : '下载答案', () => download(root(id) + '/originals/' + kind, name))));
   await Promise.all([loadReports(),refreshBatches()]);
+}
+function listStatus(text) {
+  const status = el('task-list-status');
+  status.textContent = text; status.hidden = !text;
 }
 export async function loadGrading(preferred) {
   if (uploadingBatch()) return;
-  const previous = selected, old = preferred ?? (selected || localStorage.getItem(lastTask));
-  const response = await read(api + '/tasks');
-  if (selected !== previous || uploadingBatch()) return;
+  const request = ++listRequest, version = draftVersion;
+  const old = preferred ?? (selected || localStorage.getItem(lastTask));
+  const help = el('original-help');
+  help.textContent = '正在检查教师试用会话…';
+  listStatus('正在读取作业列表…');
+  let response;
+  try { response = await read(api + '/tasks'); }
+  catch (error) {
+    if (request !== listRequest) return;
+    help.textContent = error.message.includes('试用链接') ? error.message : '暂时无法连接教师服务。可刷新作业列表重试。';
+    listStatus('列表暂时没有加载，可以点“刷新”重试。');
+    throw error;
+  }
+  if (request !== listRequest) return;
+  help.textContent = '添加原题和标准答案，即可生成评分草稿。';
+  listStatus('');
   tasks = response.tasks;
+  if (version !== draftVersion || (preferred === undefined && dirtyDraft) || uploadingBatch()) {
+    showTasks();
+    return;
+  }
   const wanted = tasks.some(t => t.task_id === old) ? old : '';
-  choices(el('tasks'), [['','新建作业'], ...tasks.map(t => [t.task_id, t.title])], wanted);
+  showTasks(wanted);
   if (wanted) await loadTask(wanted);
   else if (!draftId || preferred !== undefined) resetDraft();
 }
@@ -90,23 +227,58 @@ function pair() {
   return {question_text, standard_answer};
 }
 async function recognize() {
-  el('draft').hidden = false;
-  const jobs = [['question', 'assignment'], ['answer', 'standard_answer']].filter(([id]) =>
-    el(id + '-file').files[0] && !el(id).value.trim());
-  notice('正在识别原件并整理评分细则…');
-  await Promise.all(jobs.map(async ([id, route]) => {
-    const data = await read(api + '/' + route + '/transcribe', {method: 'POST', body: form(el(id + '-file'))});
-    el(id).value = data.draft;
-  }));
-  const data = await read(api + '/assignment/rubric-draft', post(pair()));
-  showRubric(data.rubric); el('rubric-note').textContent = data.note || '';
-  notice('评分草稿已生成，核对后即可开始批改。');
+  const sources = [['question', 'assignment'], ['answer', 'standard_answer']];
+  for (const [id] of sources) {
+    if (!el(id).value.trim() && !el(id + '-file').files[0])
+      throw new Error('请先选择' + (id === 'question' ? '作业原题' : '标准答案') + '，也可以点“手动填写”。');
+  }
+  const version = draftVersion;
+  dirtyDraft = true;
+  const jobs = sources.filter(([id]) => el(id + '-file').files[0] && !el(id).value.trim());
+  el('assignment-editor').disabled = true;
+  let done = 0;
+  try {
+    if (jobs.length) notice('正在识别原件（0 / ' + jobs.length + '）…');
+    const results = await Promise.allSettled(jobs.map(async ([id, route]) => {
+      const data = await read(api + '/' + route + '/transcribe', {method: 'POST', body: form(el(id + '-file'))});
+      if (version !== draftVersion) return;
+      el(id).value = data.draft;
+      notice('已识别 ' + (++done) + ' / ' + jobs.length + ' 份原件。');
+    }));
+    if (version !== draftVersion) return;
+    const failure = results.find(result => result.status === 'rejected');
+    if (failure) throw failure.reason;
+    notice('正在根据题干和答案生成评分细则…');
+    const data = await read(api + '/assignment/rubric-draft', post(pair()));
+    if (version !== draftVersion) return;
+    showRubric(data.rubric, data.evidence, data.confirm_total ?? data.note?.includes('建议满分 100 分'));
+    el('rubric-note').textContent = data.note || '';
+    el('draft').hidden = false;
+    notice('评分草稿已生成，核对后即可开始批改。');
+    el('draft').scrollIntoView({block:'nearest'});
+  } finally {
+    if (version === draftVersion) el('assignment-editor').disabled = false;
+  }
 }
 async function saveTask() {
+  if (confirmDraftTotal) {
+    const total = editedRubric().reduce((sum, row) => sum + row.points, 0);
+    if (!confirm('请核对原件。确认以 ' + total + ' 分作为本次作业满分？')) return;
+  }
+  const version = draftVersion;
+  el('assignment-editor').disabled = true;
+  try {
+    await persistDraft(version);
+  } finally {
+    if (version === draftVersion) el('assignment-editor').disabled = false;
+  }
+}
+async function persistDraft(version) {
   const content = pair();
   const title = el('task-title').value.trim() || (el('question-file').files[0]?.name || '').replace(/\.[^.]+$/, '') || content.question_text.slice(0, 24);
   const body = new FormData();
   const taskJson = JSON.stringify({task_id: draftId, title, ...content, rubric: editedRubric()});
+  notice('正在保存作业和评分细则…');
   body.append('task_json', taskJson);
   const identity = [taskJson];
   for (const kind of ['question','answer']) {
@@ -117,17 +289,33 @@ async function saveTask() {
     }
   }
   const key = await hexDigest(new TextEncoder().encode(JSON.stringify(identity)));
+  if (version !== draftVersion) return;
   const task = await read(api + '/upload_task_with_files', {method:'POST',body,headers:{'Idempotency-Key':key}});
-  await loadGrading(task.task_id); notice('作业已保存，可以上传学生答卷。');
+  if (version !== draftVersion) return;
+  await loadGrading(task.task_id);
+  if (selected === task.task_id) {
+    notice('作业已保存，可以上传学生答卷。');
+    el('batch-upload').focus({preventScroll:true}); el('batch-upload').scrollIntoView({block:'nearest'});
+  }
 }
 async function loadReports() {
   const task = selected;
   if (!task) return;
   const [data, summary] = await Promise.all([read(api + '/reports'),read(root(task) + '/teaching-summary')]);
   if (task !== selected) return;
-  const reports = data.reports.filter(r => r.task_id === task);
+  reportsForTask = data.reports.filter(r => r.task_id === task);
+  criteriaForTask = summary.criteria || [];
+  showReports();
+}
+function showReports() {
   const box = el('reports'); box.replaceChildren();
-  if (!reports.length) { box.append(node('p','这次作业还没有评阅记录。','hint')); return; }
+  el('report-filter-field').hidden = !reportsForTask.length;
+  const status = el('report-filter').value;
+  const reports = reportsForTask.filter(report => !status || report.status === status);
+  if (!reports.length) {
+    box.append(node('p',reportsForTask.length ? '没有符合这个状态的答卷。' : '批改完成后，可以在这里逐份核对成绩。','hint'));
+    return;
+  }
   const list = node('div');
   for (const r of reports) {
     const row = node('div', null,'row report-row');
@@ -136,18 +324,21 @@ async function loadReports() {
     list.append(row);
   }
   box.append(list);
-  if (summary.criteria?.length) {
+  if (criteriaForTask.length) {
     const details = node('details'); details.append(node('summary','查看已复核答卷的得分情况'));
-    for (const c of summary.criteria) details.append(node('p',c.criterion + ' · 平均 ' + c.average + ' / ' + c.maximum + ' 分，' + c.lost + ' / ' + c.count + ' 份有失分。'));
+    for (const c of criteriaForTask) details.append(node('p',c.criterion + ' · 平均 ' + c.average + ' / ' + c.maximum + ' 分，' + c.lost + ' / ' + c.count + ' 份有失分。'));
     box.append(details);
   }
 }
 async function openReport(id) {
+  const opening = activeReport !== id || el('report-detail').hidden;
   activeReport = id;
   const data = await read(reportRoot(id));
   if (activeReport !== id || selected !== data.task_id) return;
   const box = el('report-detail'); box.replaceChildren(); box.hidden = false;
+  markWorkflow('grade-review');
   box.append(node('h3',data.filename || '评阅记录'),node('p',gradeStatus[data.status] + ' · ' + scoreText(data)));
+  if (opening) { box.tabIndex = -1; box.focus({preventScroll:true}); box.scrollIntoView({block:'start'}); }
   if (data.source_available) box.append(action('下载答卷原件',() => download(reportRoot(id) + '/source',data.filename || '答卷')));
   box.append(action('导出完整评阅报告',() => download(reportRoot(id),(data.filename || '答卷') + '_评阅报告.json')));
   if (data.question_text || data.standard_answer) {
@@ -217,13 +408,67 @@ async function openReport(id) {
   }));
 }
 export function bindGrading() {
-  resetDraft(); bind('reload-tasks',() => loadGrading()); changed('tasks',() => loadTask(el('tasks').value)); bind('new-task',() => {localStorage.removeItem(lastTask); resetDraft();});
-  for (const kind of ['question','answer']) changed(kind + '-file', () => {
-    el(kind).value = ''; el('rubric-note').textContent = ''; showRubric();
-    if (kind === 'question' && !el('task-title').value) el('task-title').value = (el('question-file').files[0]?.name || '').replace(/\.[^.]+$/,'');
+  bindOriginalPreview();
+  resetDraft(); bind('reload-tasks',() => loadGrading()); changed('tasks',() => switchTask(el('tasks').value));
+  bind('new-task',() => switchTask(''));
+  const search = el('task-search');
+  search.addEventListener('input',() => showTasks());
+  search.addEventListener('keydown',event => {
+    if (event.isComposing || event.key !== 'Enter') return;
+    const first = matchingTasks()[0];
+    if (first) { event.preventDefault(); switchTask(first.task_id)?.catch(e => notice(e.message,true)); }
   });
-  bind('manual', () => { el('draft').hidden = false; });
+  for (const button of document.querySelectorAll('[data-step]')) {
+    button.addEventListener('click',() => {
+      const step = button.dataset.step, target = el(step);
+      if (step === 'prepare') target.open = true;
+      markWorkflow(step);
+      (step === 'prepare' ? target.querySelector('summary') : target).focus({preventScroll:true});
+      if (target.getBoundingClientRect().top < 0) target.scrollIntoView({block:'start'});
+    });
+  }
+  el('rubric').addEventListener('input',updateRubricTotal);
+  changed('report-filter',() => {
+    activeReport = ''; el('report-detail').hidden = true; showReports();
+  });
+  el('assignment-editor').addEventListener('input', () => { dirtyDraft = true; });
+  for (const kind of ['question','answer']) {
+    const input = el(kind + '-file');
+    allowFileDrop(input, files => {
+      const problem = files.length === 1 ? fileProblem(files[0]) : '请在这里放一份原件。';
+      if (problem) { notice(problem,true); return; }
+      const transfer = new DataTransfer(); transfer.items.add(files[0]); input.files = transfer.files;
+      input.dispatchEvent(new Event('change'));
+    });
+    changed(input.id, () => {
+      const file = input.files[0];
+      if (!file) return;
+      const problem = fileProblem(file);
+      if (problem) { input.value = ''; showOriginal(kind); throw new Error(file.name + '：' + problem); }
+      showOriginal(kind);
+      dirtyDraft = true; notice('');
+      el(kind).value = ''; el('rubric-note').textContent = ''; showRubric();
+      if (kind === 'question' && (!el('task-title').value || el('task-title').value === suggestedTitle)) {
+        suggestedTitle = file.name.replace(/\.[^.]+$/, ''); el('task-title').value = suggestedTitle;
+      }
+    });
+  }
+  bind('manual', () => {
+    dirtyDraft = true; el('draft').hidden = false; el('source-text').open = true; el('task-title').focus();
+  });
   bind('add-item',() => rubricItem()); bind('recognize',recognize); bind('save-task',saveTask);
-  bindBatches(loadReports); bind('reports-refresh',loadReports);
-  bind('grade-csv',() => download(root() + '/grades.csv',taskTitle() + '_成绩表.csv'));
+  bindBatches(loadReports,openReport); bind('reports-refresh',loadReports);
+  bind('grade-csv',async () => {
+    const task = selected;
+    const response = await request(root() + '/grades.csv');
+    const file = await response.blob();
+    if (task !== selected) return;
+    const pending = response.headers.get('X-Course-Grade-Pending');
+    if (pending === null) throw new Error('尚未取得导出时的批次进度，请刷新后重试。');
+    const outstanding = Math.max(Number(pending), unfinishedBatchItems());
+    const reports = response.headers.get('X-Course-Grade-Reports');
+    if (outstanding && !confirm('本次成绩表含 ' + reports + ' 份报告，后台仍有答卷待处理。下载当前快照？')) return;
+    const timestamp = new Date().toISOString().replace(/[:.]/g,'-');
+    saveBlob(file,taskTitle() + (outstanding ? '_处理中_' : '_成绩表_') + timestamp + '.csv');
+  });
 }

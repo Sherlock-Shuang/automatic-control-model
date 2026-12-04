@@ -98,6 +98,16 @@ def _connection(*, write=False):
     try:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='inputs'").fetchone():
             db.executescript("BEGIN IMMEDIATE;" + _SCHEMA + "COMMIT;")
+        if db.execute("PRAGMA user_version").fetchone()[0] == 0:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("PRAGMA user_version").fetchone()[0] == 0:
+                db.execute("ALTER TABLE batches ADD COLUMN accepted_at REAL")
+                db.execute("ALTER TABLE items ADD COLUMN disposition TEXT")
+                db.execute("ALTER TABLE items ADD COLUMN finished_at REAL")
+                db.execute("ALTER TABLE items ADD COLUMN prior_report_id TEXT")
+                db.execute("CREATE INDEX item_paper ON items(sha256,name,state)")
+                db.execute("PRAGMA user_version=1")
+            db.commit()
         db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         yield db
         db.commit()
@@ -125,14 +135,24 @@ def _summary(db, batch):
         state = "running"
     else:
         state = "queued"
+    stats = db.execute("""
+        SELECT MIN(CASE WHEN state='done' THEN finished_at END) AS first_report_at,
+               MAX(finished_at) AS last_result_at,
+               COUNT(CASE WHEN state='done' AND disposition='new' THEN 1 END) AS graded,
+               COUNT(CASE WHEN state='done' AND disposition='reused' THEN 1 END) AS reused,
+               COUNT(CASE WHEN state='done' AND disposition='regraded' THEN 1 END) AS regraded
+        FROM items WHERE batch_id=?
+    """, (batch["id"],)).fetchone()
     return {"id": batch["id"], "task_id": batch["task_id"], "generation": batch["generation"],
             "created_at": batch["created_at"], "state": state, "total": total,
+            "accepted_at": batch["accepted_at"], **dict(stats),
             "uploaded": total - counts.get("missing", 0), "queued": queued, "running": running,
             "done": done, "failed": failed}
 
 
 def _detail(db, batch):
-    rows = db.execute('SELECT position AS "index",name,size,sha256,state,error,report_id FROM items '
+    rows = db.execute('SELECT position AS "index",name,size,sha256,state,error,report_id,'
+                      'disposition,finished_at,prior_report_id FROM items '
                       'WHERE batch_id=? ORDER BY position', (batch["id"],))
     return {**_summary(db, batch), "items": [dict(row) for row in rows]}
 
@@ -146,6 +166,14 @@ def list_batches(task_id):
 def get_batch(task_id, batch_id):
     with _connection() as db:
         return _detail(db, _lookup(db, task_id, batch_id))
+
+
+def pending_files(task_id):
+    if not _path().is_file():
+        return 0
+    with _connection() as db:
+        return db.execute("SELECT COUNT(*) FROM items i JOIN batches b ON b.id=i.batch_id "
+                          "WHERE b.task_id=? AND i.state IN ('running','queued')", (task_id,)).fetchone()[0]
 
 
 def _operation(task_id, file, batch_id, regrade):
@@ -212,7 +240,8 @@ def _dispatch(db, task_id, batch_id, action, expected_generation, *, activate):
         raise GradingBatchError(409, "本批中没有可以重新批改的失败答卷。")
     if activate:
         previous = "uploaded" if action == "submit" else "failed"
-        db.execute("UPDATE batches SET generation=?,activated=1 WHERE id=?", (target, batch_id))
+        db.execute("UPDATE batches SET generation=?,activated=1,accepted_at=COALESCE(accepted_at,?) WHERE id=?",
+                   (target, time.time(), batch_id))
         db.execute("UPDATE items SET state='queued',error=NULL WHERE batch_id=? AND state=?", (batch_id, previous))
     return {"generation": target, "finished": False}
 
@@ -276,11 +305,25 @@ def _source(item):
         return row["data"]
 
 
+def _record_model_run(item, task_id):
+    """Persist attribution before grading, including a crash between report and queue commits."""
+    with _connection(write=True) as db:
+        prior = db.execute("""
+            SELECT i.report_id FROM items i JOIN batches b ON b.id=i.batch_id
+            WHERE b.task_id=? AND i.sha256=? AND i.name=? AND i.state='done' AND i.report_id IS NOT NULL
+            ORDER BY i.finished_at DESC, b.created_at DESC LIMIT 1
+        """, (task_id, item["sha256"], item["name"])).fetchone()
+        db.execute("UPDATE items SET disposition=?,prior_report_id=? WHERE batch_id=? AND position=? AND lease=?",
+                   ("regraded" if prior else "new", prior[0] if prior else None,
+                    item["batch_id"], item["position"], item["lease"]))
+
+
 def _finish(item, report_id, error):
     with _connection(write=True) as db:
-        changed = db.execute("UPDATE items SET state=?,report_id=?,error=?,lease=NULL,lease_until=NULL "
+        changed = db.execute("UPDATE items SET state=?,report_id=?,error=?,lease=NULL,lease_until=NULL,finished_at=?,"
+                             "disposition=COALESCE(disposition,?) "
                              "WHERE batch_id=? AND position=? AND lease=?",
-                             ("failed" if error else "done", report_id, error,
+                             ("failed" if error else "done", report_id, error, time.time(), None if error else "reused",
                               item["batch_id"], item["position"], item["lease"])).rowcount
         if changed and not error:
             # The committed report owns the verified original from here on.
@@ -311,9 +354,12 @@ async def run_one(batch_id, generation):
             report_id = request.report_id(0)
             async with grading_requests.serialize(request):
                 data = await asyncio.to_thread(_source, item)
+                async def grade(*args):
+                    await asyncio.to_thread(_record_model_run, item, task.task_id)
+                    return await grade_submission(*args)
                 report = await grading_requests.grade_file(
                     TaskCreateRequest.model_validate(request.task), data, item["name"],
-                    extract_student_id_from_filename(item["name"]), request, 0, grade_submission)
+                    extract_student_id_from_filename(item["name"]), request, 0, grade)
         except Exception:
             await asyncio.to_thread(_finish, item, report_id, "本份答卷批改或保存失败，请检查后重试。")
         else:

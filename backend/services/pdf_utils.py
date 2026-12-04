@@ -8,7 +8,7 @@ import re
 import fitz  # PyMuPDF
 
 
-def pdf_to_images(pdf_bytes: bytes, dpi: int = 200) -> list[bytes]:
+def pdf_to_images(pdf_bytes: bytes, dpi: int = 200, *, first_only: bool = False) -> list[bytes]:
     """
     将 PDF 文件的每一页转换为 JPEG 图片的字节列表。
     
@@ -28,6 +28,8 @@ def pdf_to_images(pdf_bytes: bytes, dpi: int = 200) -> list[bytes]:
                 raise ValueError("PDF 页面过大，请缩小页面后重试")
             pix = page.get_pixmap(dpi=dpi, colorspace=fitz.csRGB, alpha=False)
             images.append(pix.tobytes("jpeg"))
+            if first_only:
+                break
         return images
 
 

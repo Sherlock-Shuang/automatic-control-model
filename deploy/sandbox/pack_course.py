@@ -52,6 +52,7 @@ backend/services/classroom_feedback.py
 backend/services/course_activity.py
 backend/services/course_audio.py
 backend/services/course_answer.py
+backend/services/control_calculations.py
 backend/services/course_chat.py
 backend/services/course_evaluation.py
 backend/services/course_images.py

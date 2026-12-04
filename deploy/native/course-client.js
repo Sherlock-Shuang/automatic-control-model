@@ -2,7 +2,10 @@
 const role = document.querySelector('meta[name="course-role"]').content;
 let access;
 let connecting;
+let connectedAt = -Infinity;
+let pendingInvite;
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+const inviteMessage = '请从项目组分享的' + (role === 'student' ? '学生' : '教师') + '试用链接进入。';
 
 function passwordPrompt(message) {
   return new Promise((resolve, reject) => {
@@ -29,33 +32,77 @@ function passwordPrompt(message) {
   });
 }
 
-async function requestTicket(basic) {
-  const headers = basic ? {Authorization: basic} : {};
-  for (let attempt = 0; attempt < 4; attempt++) {
+async function requestTicket(authorization, redeem = false, attempts = 4) {
+  const headers = authorization ? {Authorization: authorization} : {};
+  if (redeem) headers['X-Course-Session'] = 'redeem';
+  for (let attempt = 0; attempt < attempts; attempt++) {
     try {
-      const reply = await fetch('/course-entry', {method:'POST', credentials:'same-origin', cache:'no-store', headers});
+      const reply = await fetch('/course-entry', {method:'POST', credentials:'same-origin', cache:'no-store',
+        redirect:'error', referrerPolicy:'no-referrer', keepalive:redeem, headers});
       if (![502,503,504].includes(reply.status)) {
-        return {reply, item: reply.ok ? await reply.json() : null};
+        const item = reply.ok ? await reply.json() : reply.status === 401 ? await reply.json().catch(() => null) : null;
+        return {reply, item};
       }
     } catch (error) {
       if (!(error instanceof TypeError)) throw error;
     }
-    if (attempt < 3) await delay(1500 * (attempt + 1));
+    if (attempt + 1 < attempts) await delay(1500 * (attempt + 1));
   }
   throw new Error('暂时连接不上课程服务，请稍后重试。');
 }
 
-async function obtainAccess() {
-  let basic;
+function containsInvite(hash) {
+  return new URLSearchParams(hash?.slice(1)).has('invite');
+}
+
+export function coursePageURL() {
+  const url = new URL(location.href);
+  url.hash = url.hash.slice(1).split('&').filter(field => !new URLSearchParams(field).has('invite')).join('&');
+  return url;
+}
+
+async function redeemInviteLink() {
+  if (!containsInvite(location.hash)) return;
+  const parts = new URLSearchParams(location.hash.slice(1));
+  const invites = parts.getAll('invite');
+  try {
+    if (invites.length !== 1 || !/^[A-Za-z0-9_-]{43}$/.test(invites[0])) return;
+    // Keeping the original invitation until exchange finishes lets an early reload resume it.
+    pendingInvite = 'CourseInvite ' + invites[0];
+    const {reply} = await requestTicket(pendingInvite, true);
+    if (reply.ok || reply.status === 401) pendingInvite = undefined;
+  } catch {
+    // A temporary connection failure can be retried in memory on the first actual operation.
+  } finally {
+    if (new URLSearchParams(location.hash.slice(1)).get('invite') === invites[0]) {
+      history.replaceState(history.state, '', coursePageURL());
+    }
+  }
+}
+
+const inviteReady = redeemInviteLink();
+globalThis.addEventListener?.('hashchange', () => {
+  if (containsInvite(location.hash)) location.reload();
+});
+
+async function obtainAccess(interactive = true) {
+  await inviteReady;
+  let authorization = pendingInvite;
   while (true) {
-    const {reply, item} = await requestTicket(basic);
+    const {reply, item} = await requestTicket(authorization, false, interactive ? 4 : 1);
     if (reply.status === 401) {
-      const password = await passwordPrompt(basic ? '密码不对，请重新输入。' : '');
+      if (!interactive) return undefined;
+      if (item?.access === 'invite' || pendingInvite) {
+        pendingInvite = undefined;
+        throw new Error(inviteMessage);
+      }
+      const password = await passwordPrompt(authorization ? '密码不对，请重新输入。' : '');
       const bytes = new TextEncoder().encode(role + ':' + password);
-      basic = 'Basic ' + btoa(Array.from(bytes, b => String.fromCharCode(b)).join(''));
+      authorization = 'Basic ' + btoa(Array.from(bytes, b => String.fromCharCode(b)).join(''));
       continue;
     }
     if (!reply.ok) throw new Error('暂时连接不上课程服务，请稍后重试。');
+    pendingInvite = undefined;
     const target = new URL(item.url);
     if (target.protocol !== 'https:' || !target.hostname.endsWith('.vercel.run') ||
         target.pathname !== '/course-native' || !item.token) throw new Error('课程服务地址无效。');
@@ -63,9 +110,26 @@ async function obtainAccess() {
   }
 }
 
-function connect(force=false) {
-  if (!force && access && access.expires > Date.now()/1000 + 12) return Promise.resolve(access);
-  connecting ??= obtainAccess().then(item => access = item).finally(() => { connecting = undefined; });
+function rememberAccess(item) {
+  if (item) { connectedAt = performance.now(); access = item; }
+  return item;
+}
+
+// Only the student's first deliberate drafting action calls this. No prompt,
+// model request, draft contents, or recurring keepalive are part of the warmup.
+export function prepareQuestionConnection() {
+  if (role !== 'student' || access || connecting) return;
+  connecting = obtainAccess(false).then(rememberAccess).catch(() => undefined)
+    .finally(() => { connecting = undefined; });
+}
+
+async function connect(force=false) {
+  if (!force && access && access.expires > Date.now()/1000 + 12) return access;
+  if (connecting) {
+    const ticket = await connecting;
+    if (ticket) return ticket;
+  }
+  connecting ??= obtainAccess().then(rememberAccess).finally(() => { connecting = undefined; });
   return connecting;
 }
 
@@ -82,7 +146,10 @@ export async function courseFetch(path, options={}) {
     (method === 'PUT' && /^\/teacher\/grading\/tasks\/[^/]+\/batches\/[\da-f-]{36}(?:\/files\/\d+)?$/i.test(path)) ||
     (method === 'POST' && headers.has('Idempotency-Key') &&
       /^\/teacher\/grading\/(grade_homework(_batch)?|upload_task(_with_files)?)(\?|$)/.test(path));
-  let ticket = await connect(!canReplay);
+  // A single user action can create a chat then post a question, or read an
+  // assignment then upload. Use the connection we just established for that action.
+  const freshConnection = performance.now() - connectedAt < 15000;
+  let ticket = await connect(!canReplay && !freshConnection);
   for (let attempt=0; attempt<2; attempt++) {
     headers.set('Authorization', 'Bearer ' + ticket.token);
     try {

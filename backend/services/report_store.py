@@ -101,6 +101,7 @@ def list_reports(limit=None, *, task_id=None, include_criteria=False):
                 "max_score": report.max_score,
             }
             if task_id is not None:
+                summary["source_sha256"] = report.source_sha256
                 summary["ai_total_score"] = suggested_score(report.model_dump(include={
                     "status", "total_score", "ai_total_score", "review_history",
                 }))
@@ -157,7 +158,24 @@ def task_grade_rows(task_id):
             if record["task_id"] == task_id:
                 failures.extend(error for error in record["errors"] if error.get("report_id") not in completed_ids)
         failures.extend(f for f in task_failures(task_id) if f["report_id"] not in completed_ids)
-        return reports, failures
+        papers = {}
+        for report in reports:
+            digest = report.get("source_sha256")
+            key = (report["filename"], digest) if digest else report["report_id"]
+            # Keep a teacher's confirmed grade until they also confirm the new revision.
+            rank = (report["status"] == "reviewed", report["created_at"], report["report_id"])
+            if key not in papers or papers[key][0] < rank:
+                papers[key] = (rank, report)
+        return [report for _, report in papers.values()], failures
+
+
+def grade_snapshot(task_id):
+    from backend.services.grading_batches import pending_files
+
+    with _lock:
+        pending = pending_files(task_id)
+        reports, failures = task_grade_rows(task_id)
+        return reports, failures, pending
 
 
 def review_report(report_id, request):

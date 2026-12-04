@@ -20,12 +20,14 @@ _PAPER = r"(?:本次作业|本作业|本次测试|本试卷|本卷|全卷|本套
 _TOTAL = re.compile(
     rf"(?:{_PAPER}\s*"
     rf"(?:(?:共计|共)(?=\s*{_NUMBER}\s*分(?!钟|之))|总分|满分)"
-    rf"|(?:^|[。;])[\s*#]*(?:总分|满分))\s*[*：:为是\s]*({_NUMBER})(?![0-9.])", re.M,
+    rf"|(?:^|[。;,(\[])\s*[*#]*(?:总分|满分))\s*[*：:为是\s]*({_NUMBER})(?![0-9.])", re.M,
 )
 _UNIFORM = re.compile(rf"(?:\A|{_PAPER})\s*共\s*([1-9][0-9]?)\s*(?:道|个)?(?:小题|题|小问)\s*[,;。]?\s*"
                       rf"每(?:道)?(?:小题|题|小问)\s*({_NUMBER})\s*分(?!钟|之)")
 _QUESTION_MARK = re.compile(rf"第\s*([0-9一二三四五六七八九十百]+)\s*题\s*[:(]?\s*(?:满分\s*)?({_NUMBER})\s*分")
 _MAX_POINTS = 10_000
+_QUESTION_LABEL = re.compile(r"第\s*([0-9一二三四五六七八九十百]+)\s*题")
+_ITEM_CONTEXT = re.compile(r"第.{0,8}[题问]|本[题问]|(?:^|\s)[0-9一二三四五六七八九十]+[.、)]")
 
 
 class _DraftItem(BaseModel):
@@ -39,11 +41,16 @@ class _Plan(BaseModel):
     items: list[_DraftItem] = Field(max_length=100)
 
 
-def _one_item(total, reason):
-    scale = f"按原文总分 {total:g} 分" if total else "暂按建议满分 100 分"
+def _one_item(total, reason, *, subtotal=None):
+    if total:
+        scale = f"按原文总分 {total:g} 分"
+    elif subtotal:
+        scale = f"已标注题目合计 {subtotal:g} 分，请确认是否覆盖整份作业"
+    else:
+        scale = "暂按建议满分 100 分"
     item = RubricItem(step_id=1, description="对照原题与标准答案，按各问的作答过程和结果综合给分。",
-                      points=float(total or 100))
-    return RubricDraftResponse(rubric=[item], note=f"{reason}。{scale}列为一项，可在确认前调整。")
+                      points=float(total or subtotal or 100))
+    return RubricDraftResponse(rubric=[item], note=f"{reason}。{scale}。已列为一项，可调整。", confirm_total=total is None)
 
 
 async def prepare_rubric(question_text, standard_answer):
@@ -52,7 +59,10 @@ async def prepare_rubric(question_text, standard_answer):
     expected_marks = Counter()
     uniform_marks = Counter()
     for document in documents:
-        matches = list(_TOTAL.finditer(document))
+        matches = [
+            match for match in _TOTAL.finditer(document)
+            if not _ITEM_CONTEXT.search(document[document.rfind("\n", 0, match.start()) + 1:match.start()])
+        ]
         totals.update(Decimal(match[1]) for match in matches)
         total_positions = {match.start(1) for match in matches}
         for match in _UNIFORM.finditer(document):
@@ -74,10 +84,17 @@ async def prepare_rubric(question_text, standard_answer):
         number, mark = match[1], Decimal(match[2])
         if question_marks.setdefault(number, mark) != mark:
             return _one_item(explicit_total, f"第{number}题出现不同配分，请核对原件")
+    subtotal = None
+    if (explicit_total is None and question_marks and all(mark > 0 for mark in question_marks.values())
+            and set(_QUESTION_LABEL.findall(materials)) == set(question_marks)
+            and expected_marks == Counter(question_marks.values())):
+        subtotal = sum(question_marks.values())
+        if subtotal > _MAX_POINTS:
+            subtotal = None
     try:
         response = await suggest_rubric_async(question_text, standard_answer)
     except Exception:
-        return _one_item(explicit_total, "未能生成分项评分建议，请核对原件配分")
+        return _one_item(explicit_total, "未能生成分项评分建议，请核对原件配分", subtotal=subtotal)
     try:
         plan = _Plan.model_validate(parse_model_json(response))
         if plan.conflict:
@@ -85,6 +102,7 @@ async def prepare_rubric(question_text, standard_answer):
         if not plan.items:
             raise ValueError("Empty grading plan")
         items = []
+        source_labels = {}
         quoted_marks = Counter()
         evidence = Counter()
         for step_id, row in enumerate(plan.items, 1):
@@ -97,6 +115,8 @@ async def prepare_rubric(question_text, standard_answer):
                     raise ValueError("Unsupported or repeated source allocation")
                 quoted_marks[points] += 1
                 evidence[quote] += 1
+                labels = [label for document, label in zip(documents, ("原题", "标准答案")) if quote in document]
+                source_labels[step_id] = "、".join(labels) + "「" + quote + "」"
             items.append(RubricItem(step_id=step_id, description=row.description, points=row.points))
         if expected_marks - quoted_marks:
             raise ValueError("The draft omitted a mark visible in the materials")
@@ -106,7 +126,7 @@ async def prepare_rubric(question_text, standard_answer):
                 or (suggested and explicit_total is None and (total != 100 or evidence))):
             raise ValueError("Unreconciled grading scale")
     except ValueError:
-        return _one_item(explicit_total, "未能核实自动拆分的分值，请核对原件配分")
+        return _one_item(explicit_total, "未能核实自动拆分的分值，请核对原件配分", subtotal=subtotal)
 
     if not suggested:
         note = "评分草稿采用材料中标注的分值，请核对后确认。"
@@ -114,4 +134,6 @@ async def prepare_rubric(question_text, standard_answer):
         note = f"原文总分为 {explicit_total:g} 分，分项含自动分配的建议分值，可调整。"
     else:
         note = "本草稿建议满分 100 分，各项配分可调整。"
-    return RubricDraftResponse(rubric=items, note=note)
+    if explicit_total is None and not suggested:
+        note += f"各项合计 {total:g} 分，请确认是否覆盖整份作业。"
+    return RubricDraftResponse(rubric=items, note=note, confirm_total=explicit_total is None, evidence=source_labels)

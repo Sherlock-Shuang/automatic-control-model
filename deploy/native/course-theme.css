@@ -1,0 +1,104 @@
+/* Shared classroom palette and typography from the anthropic-style-frontend-cn kit. */
+:root {
+  color-scheme: light;
+  --color-bg-base: #faf9f5;
+  --color-bg-sidebar: #f2f1ea;
+  --color-bg-raised: #f4f3ed;
+  --color-bg-overlay: #fffefa;
+  --color-bg-surface: var(--color-bg-raised);
+  --color-bg-inverted: #272623;
+  --color-text-primary: #272623;
+  --color-text-secondary: #6b6860;
+  --color-text-muted: #716d65;
+  --color-text-inverted: #faf9f5;
+  --color-text-link: #98492e;
+  --color-border-default: #d8d5cc;
+  --color-border-subtle: #e8e6dc;
+  --color-border-strong: #9b9890;
+  --color-accent-orange: #d97757;
+  --color-accent-warm: #c96442;
+  --color-accent: var(--color-accent-orange);
+  --source-ink: #3e5e75;
+  --source-wash: #eaf0f3;
+  --source-line: #ccdae1;
+  --color-success: #536c39;
+  --color-warning: #805715;
+  --color-error: #a93830;
+  --font-display: Lora, "LXGW WenKai", "Songti SC", "Noto Serif CJK SC", "STSong", SimSun, serif;
+  --font-course-title: Lora, "Course Headings", "LXGW WenKai", "Songti SC", "STSong", SimSun, serif;
+  --font-body: var(--font-display);
+  --font-heading: Poppins, "Noto Sans SC", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  --font-ui: var(--font-heading);
+  --font-mono: "SFMono-Regular", Consolas, monospace;
+  --font-display-cn: var(--font-display);
+  --font-body-cn: var(--font-body);
+  --font-heading-cn: var(--font-ui);
+  --leading-cn-normal: 1.75;
+  --rail-width: 240px;
+  --radius-md: 8px;
+  --radius-lg: 16px;
+  --duration-fast: 150ms;
+  --ease-default: cubic-bezier(.16, 1, .3, 1);
+}
+
+body .course-sidebar {
+  display: flex; flex-direction: column; gap: 2px; position: sticky; top: 0;
+  align-self: start; height: 100dvh; min-width: 0; overflow: auto; scrollbar-width: thin;
+  padding: 12px 10px 9px; background: var(--color-bg-sidebar); color: var(--color-text-primary);
+  border-right: 1px solid var(--color-border-subtle); font-family: var(--font-ui);
+}
+.course-brand { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin: 1px 2px 18px 8px; }
+.course-brand strong, .mobile-top strong { font: 400 22px/1.35 var(--font-course-title); letter-spacing: -.035em; white-space: nowrap; }
+.course-sidebar button, .mobile-top button {
+  cursor: pointer; display: inline-flex; align-items: center; gap: 11px;
+  min-height: 36px; padding: 7px 10px; margin: 0; text-align: left; justify-content: flex-start;
+  border: 0; border-radius: 7px; background: transparent; color: inherit;
+  font: 400 14px/1.45 var(--font-ui);
+}
+.course-sidebar svg, .mobile-top svg { width: 19px; height: 19px; flex: none; stroke: currentColor; fill: none; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
+.course-sidebar .shell-toggle { justify-content: center; width: 34px; min-height: 34px; padding: 6px; color: var(--color-text-secondary); }
+.course-sidebar nav { display: grid; gap: 2px; margin-top: 14px; }
+.course-sidebar :is(nav button, .rail-action) { width: 100%; }
+.course-sidebar #new-chat svg { color: var(--color-text-link); width: 20px; height: 20px; }
+.course-sidebar kbd { margin-left: auto; font: 400 11px/1.5 var(--font-ui); color: var(--color-text-secondary); }
+.course-sidebar nav button[aria-current=page], .course-sidebar #recent-list button[selected] { background: #e6e5de; color: var(--color-text-primary); }
+@media (hover: hover) {
+  .course-sidebar button:hover:not(:disabled), .mobile-top button:hover:not(:disabled) { background: #e8e7e0; color: var(--color-text-primary); }
+}
+.course-sidebar button:active, .mobile-top button:active { background: #deddd6; }
+.course-sidebar button:focus-visible, .mobile-top button:focus-visible { outline: 2px solid var(--color-text-link); outline-offset: -2px; }
+.course-sidebar .recents { margin: 27px 0 0; padding: 0; border: 0; }
+.course-sidebar .recents > .meta { font: 400 12px/1.5 var(--font-ui); color: var(--color-text-secondary); }
+.course-sidebar #recent-list button { display: block; padding-left: 10px; min-height: 31px; font-size: 13px; border: 0; }
+.rail-foot { display: flex; align-items: center; gap: 10px; margin-top: auto; padding: 16px 8px 4px; font-size: 13px; }
+.role-monogram { display: grid; place-items: center; width: 30px; height: 30px; flex: none; border-radius: 100%; background: #dedbd2; color: #514d42; font: 400 15px/1 var(--font-display); }
+.mobile-top, #course-drawer:not([open]) { display: none; }
+@media (min-width: 761px) {
+  body.compact-rail { --rail-width: 56px; }
+  body.compact-rail .course-sidebar { padding-inline: 7px; }
+  .compact-rail .course-brand { justify-content: center; margin: 1px 0 18px; }
+  .compact-rail .course-sidebar :is(.course-brand strong, .recents, kbd, button span, .rail-foot > :last-child) { display: none; }
+  .compact-rail .course-sidebar :is(.rail-action, nav button, .rail-foot) { justify-content: center; padding-inline: 0; }
+}
+@media (max-width: 760px) {
+  body > .course-sidebar { display: none; }
+  .mobile-top {
+    position: sticky; top: 0; z-index: 4; display: flex; align-items: center; justify-content: space-between;
+    min-height: 52px; padding: 2px 7px; background: var(--color-bg-base); color: var(--color-text-primary);
+  }
+  .mobile-top strong { font-size: 18px; }
+  .mobile-top button { width: 44px; min-height: 44px; justify-content: center; padding: 8px; }
+  html:has(#course-drawer[open]) { overflow: hidden; }
+  #course-drawer { position: fixed; inset: 0 auto 0 0; width: min(292px,85vw); max-width: 100vw;
+    height: 100dvh; max-height: 100dvh; margin: 0; padding: 0; border: 0;
+    background: var(--color-bg-sidebar); color: var(--color-text-primary); }
+  #course-drawer::backdrop { background: rgb(28 27 24 / 28%); }
+  #course-drawer .course-sidebar { height: 100%; padding: max(12px,env(safe-area-inset-top)) 12px max(12px,env(safe-area-inset-bottom)); border: 0; }
+  .course-sidebar button, .course-sidebar .shell-toggle { min-height: 44px; }
+  .course-sidebar kbd { display: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  #course-drawer[open] { animation: course-drawer-in .18s var(--ease-default); }
+  @keyframes course-drawer-in { from { transform: translateX(-100%); } to { transform: translateX(0); } }
+}
+

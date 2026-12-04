@@ -1,18 +1,24 @@
 import {el, enc, node, action, bind, choices, read} from './ui.js';
 import {renewCourseLogin} from '/course-client.js';
+import {allowFileDrop, fileProblem} from './grading-files.js';
 
 const labels = {missing:'待上传', uploaded:'已上传', queued:'等待批改', running:'正在批改', done:'已完成', failed:'失败'};
 const collection = task => '/grading/tasks/' + enc(task) + '/batches';
 const endpoint = (task, id) => collection(task) + '/' + enc(id);
 let task = '', chosen = '', generation = 0, timer, transferring = false;
-let summaries = [], reportsChanged;
+let summaries = [], reportsChanged, showReport;
 let unconfirmedPolls = 0;
+let pendingFiles = [];
 const visible = () => !document.hidden && !el('grading').hidden;
 const isActive = b => b.state === 'queued' || b.state === 'running';
 const acceptedKey = b => 'course-batch-accepted-' + b.id;
 const acknowledged = b => localStorage.getItem(acceptedKey(b)) === String(b.generation);
 
 export function uploadingBatch() {return transferring;}
+export function unfinishedBatchItems() {
+  return summaries.filter(b => b.state === 'uploading' && acknowledged(b))
+    .reduce((count, b) => count + b.total, 0);
+}
 export async function hexDigest(data) {
   const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', data));
   return Array.from(bytes, b => b.toString(16).padStart(2,'0')).join('');
@@ -22,10 +28,56 @@ function message(id, text) {
   box.textContent = text;
   box.hidden = !text;
 }
+function showSelection() {
+  const list = el('pending-list');
+  const count = pendingFiles.length;
+  el('pending-files').hidden = !count;
+  el('pending-count').textContent = '待上传 ' + count + ' 份答卷';
+  el('grade').disabled = !count || transferring;
+  const rows = pendingFiles.map((file,index) => {
+    const row = node('li'), remove = node('button','移除');
+    remove.type = 'button';
+    remove.setAttribute('aria-label','移除 ' + file.name);
+    remove.addEventListener('click', () => {
+      if (transferring) return;
+      pendingFiles.splice(index,1); showSelection(); message('file-notice','');
+      (list.children[Math.min(index,pendingFiles.length-1)]?.querySelector('button') || el('submissions')).focus();
+    });
+    row.append(node('span',file.name),remove); return row;
+  });
+  list.replaceChildren(...rows);
+}
+function addFiles(files) {
+  if (transferring || !files.length) return;
+  const problems = [];
+  for (const file of files) {
+    if (pendingFiles.length === 1000) { problems.push('每批最多 1000 份，可以把剩余答卷分批上传。'); break; }
+    const issue = fileProblem(file);
+    if (issue) problems.push(file.name + '：' + issue);
+    else pendingFiles.push(file);
+  }
+  showSelection();
+  message('file-notice',problems.slice(0,3).join(' ') + (problems.length > 3 ? ' 另有 ' + (problems.length - 3) + ' 个无效文件。' : ''));
+}
 function timestamp(b) {
   const raw = b.created_at;
   const date = new Date(typeof raw === 'number' && raw < 1e12 ? raw * 1000 : raw);
   return Number.isNaN(date.getTime()) ? '' : date.toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
+}
+function batchTiming(b) {
+  if (!b.accepted_at) return '';
+  const clock = seconds => new Date(seconds * 1000).toLocaleTimeString('zh-CN',{hour12:false});
+  const elapsed = end => {
+    const seconds = Math.max(0, Math.round(end - b.accepted_at));
+    return seconds < 60 ? seconds + ' 秒' : Math.floor(seconds / 60) + ' 分 ' + seconds % 60 + ' 秒';
+  };
+  const parts = ['进入队列 ' + clock(b.accepted_at)];
+  if (b.first_report_at) parts.push('首份报告用时 ' + elapsed(b.first_report_at));
+  if (b.last_result_at) {
+    parts.push(b.state === 'completed' ? '完成 ' + clock(b.last_result_at) + '（用时 ' + elapsed(b.last_result_at) + '）'
+      : '最近处理 ' + clock(b.last_result_at));
+  }
+  return parts.join(' · ');
 }
 function batchState(b) {
   if (b.state === 'uploading') return acknowledged(b) ? '已交给后台，等待批改' : b.uploaded === b.total ? '等待提交批改' : '等待上传答卷';
@@ -51,6 +103,9 @@ function planNextPoll(receivedStatus) {
   timer = setTimeout(pollBatches,8000);
 }
 export function resetBatches(nextTask) {
+  if (task !== nextTask || !nextTask) {
+    pendingFiles = []; showSelection(); message('file-notice',''); el('pending-files').open = false;
+  }
   task = nextTask; chosen = ''; summaries = []; generation++; clearTimeout(timer);
   el('batch-empty').hidden = false; el('batch-panel').hidden = true; el('batch-details').open = false;
   el('batch-items').replaceChildren(); message('batch-transfer',''); message('batch-error','');
@@ -63,7 +118,10 @@ async function fillItems() {
     if (current !== task || chosen !== id || generation !== revision || !el('batch-details').open) return;
     const rows = batch.items.map(item => {
       const row = node('li',item.name);
-      row.append(node('span',labels[item.state] || item.state));
+      const outcomes = {new:'新批改',reused:'沿用已有报告',regraded:'重新批改'};
+      row.append(node('span',item.state === 'done' && outcomes[item.disposition] || labels[item.state] || item.state));
+      if (item.state === 'done' && item.report_id) row.append(action('查看报告',() => showReport(item.report_id)));
+      if (item.prior_report_id) row.append(action('查看上次报告',() => showReport(item.prior_report_id)));
       if (item.error) row.append(node('p',item.error));
       return row;
     });
@@ -84,6 +142,12 @@ function renderSummary() {
   bar.value = uploading ? b.uploaded : b.done + b.failed;
   bar.setAttribute('aria-label',uploading ? '上传进度' : '批改进度');
   el('batch-counts').textContent = uploading ? '' : '已完成 ' + b.done + ' 份 · 批改中 ' + b.running + ' 份 · 待批 ' + b.queued + ' 份 · 失败 ' + b.failed + ' 份';
+  const outcomes = [];
+  if (b.graded) outcomes.push('新批改 ' + b.graded + ' 份');
+  if (b.reused) outcomes.push('沿用已有报告 ' + b.reused + ' 份');
+  if (b.regraded) outcomes.push('重新批改 ' + b.regraded + ' 份');
+  message('batch-outcomes',outcomes.join(' · '));
+  message('batch-times',batchTiming(b));
   const buttons = el('batch-actions'); buttons.replaceChildren();
   if (uploading && b.uploaded < b.total) {
     const picker = node('input'); picker.type = 'file'; picker.multiple = true; picker.accept = '.pdf,.jpg,.jpeg,.png';
@@ -109,7 +173,9 @@ async function pollBatches() {
     if (revision !== generation || current !== task) return;
     const before = summaries.reduce((sum,b) => sum + b.done, 0);
     const hadList = summaries.length > 0;
-    summaries = batches;
+    const awaiting = summaries.filter(b => b.state === 'uploading' && acknowledged(b) &&
+      !batches.some(server => server.id === b.id));
+    summaries = [...batches, ...awaiting];
     if (!summaries.some(b => b.id === chosen)) chosen = summaries[0]?.id || '';
     choices(el('batch-history'), summaries.map(b => [b.id,timestamp(b) + ' · ' + b.total + ' 份 · ' + batchState(b)]), chosen);
     renderSummary(); message('batch-error','');
@@ -157,11 +223,11 @@ async function fileEntries(files) {
   if (!files.length || files.length > 1000) throw new Error('每批请选择 1 至 1000 份答卷。');
   const entries = [], seen = new Set();
   for (const file of files) {
-    if (!file.size || file.size > 20 * 1024 ** 2 || !/\.(?:pdf|jpe?g|png)$/i.test(file.name))
-      throw new Error(file.name + ' 不符合上传要求，请选择 20 MB 以内的 JPG、PNG 或 PDF。');
+    const problem = fileProblem(file);
+    if (problem) throw new Error(file.name + '：' + problem);
     const meta = {name:file.name,size:file.size,sha256:await hexDigest(await file.arrayBuffer())};
     const key = JSON.stringify([meta.name,meta.sha256]);
-    if (seen.has(key)) throw new Error('重复选择了同一份答卷：' + file.name);
+    if (seen.has(key)) continue;
     seen.add(key); entries.push({file,meta,key});
   }
   return entries.sort((a,b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
@@ -169,10 +235,11 @@ async function fileEntries(files) {
 async function transfer(files, existing) {
   if (!task || transferring) return;
   const current = task, redo = el('regrade').checked;
-  const controls = ['tasks','new-task','reload-tasks','submissions','save-task','regrade','grade','batch-history','batches-refresh'];
+  const controls = ['tasks','task-search','new-task','reload-tasks','submissions','save-task','regrade','grade','batch-history','batches-refresh'];
   const disabled = controls.map(id => el(id).disabled);
   controls.forEach(id => {el(id).disabled = true;});
   el('batch-actions').inert = true;
+  el('pending-files').inert = true;
   const warn = e => {e.preventDefault();e.returnValue = '';};
   window.addEventListener('beforeunload',warn); transferring = true;
   try {
@@ -191,7 +258,7 @@ async function transfer(files, existing) {
     }
     chosen = b.id;
     if (b.state !== 'uploading') {
-      message('batch-transfer','本批已经提交。可在下方查看进度和成绩。');
+      message('batch-transfer','这批答卷已经提交，已打开原批次记录。');
       if (redo && key) localStorage.removeItem(key);
       return;
     }
@@ -222,25 +289,36 @@ async function transfer(files, existing) {
     }
     message('batch-transfer','答卷已传完，正在提交后台批改，请稍候。');
     await dispatch(b,'submit');
+    if (current === task) {
+      const submitted = {...b, uploaded};
+      summaries = [submitted, ...summaries.filter(row => row.id !== b.id)];
+      chosen = b.id;
+      renderSummary();
+    }
     if (redo && key) localStorage.removeItem(key);
-    message('batch-transfer','后台已接收 ' + b.total + ' 份答卷，现在可以关闭网页。下次打开本次作业即可查看进度。');
-    el('submissions').value = ''; el('regrade').checked = false;
+    const duplicates = files.length - entries.length;
+    const skipped = duplicates ? '已跳过重复选择的 ' + duplicates + ' 份。' : '';
+    message('batch-transfer','后台已接收 ' + b.total + ' 份答卷。' + skipped + '现在可以关闭网页，下次打开即可查看进度。');
+    pendingFiles = []; message('file-notice',''); el('submissions').value = ''; el('regrade').checked = false;
   } catch (error) {
     message('batch-transfer',error.message || '提交未完成。请查看批次进度后重试。');
   } finally {
     window.removeEventListener('beforeunload',warn);
     transferring = false; controls.forEach((id,i) => {el(id).disabled = disabled[i];});
     el('batch-actions').inert = false;
+    el('pending-files').inert = false; showSelection();
     await refreshBatches();
   }
 }
-export function bindBatches(onReports) {
+export function bindBatches(onReports, openReport) {
   reportsChanged = onReports;
-  bind('grade',async () => {
-    const files = Array.from(el('submissions').files);
-    if (!files.length) throw new Error('请先选择学生答卷。');
-    await transfer(files);
+  showReport = openReport;
+  const picker = el('submissions');
+  allowFileDrop(picker,addFiles);
+  picker.addEventListener('change', () => {
+    addFiles([...picker.files]); picker.value = '';
   });
+  el('grade').addEventListener('click', () => transfer(pendingFiles.slice()));
   bind('batches-refresh',refreshBatches);
   el('batch-history').onchange = () => {
     chosen = el('batch-history').value; el('batch-items').replaceChildren();

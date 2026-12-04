@@ -69,6 +69,7 @@ def create_app():
         allow_methods=["GET", "HEAD", "POST", "PUT", "DELETE", "PATCH"],
         allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "X-Classroom-Owner"],
         expose_headers=["Content-Disposition", "Content-Type", "X-Course-Filename", "X-Course-Pages", "Retry-After",
+                        "X-Course-Grade-Pending", "X-Course-Grade-Reports",
                         "X-Course-Draining"],
         max_age=300,
     )

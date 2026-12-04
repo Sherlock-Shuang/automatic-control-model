@@ -17,7 +17,7 @@ from backend.services import course_answer, course_sources as book, remote_libra
 from backend.services.course_chat import CourseChatStore
 from backend.services.course_images import MAX_IMAGE_BYTES, prepare_image, read_question_image
 from backend.services.course_notebook import CourseNotebook, answer_note, export_markdown, source_note
-from backend.services.course_video import archived_review_segments, simplified
+from backend.services.course_video import archived_review_segments, resolve_video_file, simplified
 from backend.services.provider_errors import provider_error_hint
 from frontend.math_rendering import renderable_math
 
@@ -106,9 +106,16 @@ def _reference(ref, previous):
             n = ref["passage"]
             if type(n) is not int or not 0 <= n < len(passages):
                 raise HTTPException(404, "教材的这一段已经更新，请重新选择。")
-            return {**passages[n], "passage": n}
-        if book._valid_box(ref.get("bbox")):
+            source = {**passages[n], "passage": n}
+        elif book._valid_box(ref.get("bbox")):
             source["bbox"] = ref["bbox"]
+        if "quote" in ref:
+            quote = ref["quote"]
+            if not isinstance(quote, str) or not quote.strip() or len(quote) > 300:
+                raise HTTPException(422, "请选择 1 至 300 个字的教材原文。")
+            if quote not in source["excerpt"]:
+                raise HTTPException(409, "选中的文字与当前教材不一致，请重新选取。")
+            source = {**source, "excerpt": quote, "quote": quote}
         return source
     raise HTTPException(404, "找不到所选的课程资料。")
 
@@ -154,9 +161,12 @@ def answer(token: str, question: str = Form(default="", max_length=8000), image:
                                                   components=course_answer.model_components):
             if event["type"] == "result":
                 result = event["answer"]
+                if attached and attached.get("quote"):
+                    result["reading_source"] = attached
                 result["measurement"] = {"id": uuid4().hex, "elapsed_ms": round((monotonic() - started) * 1000),
                                          "status": "error" if result.get("error") else "ok",
-                                         "mode": "local" if os.getenv("COURSE_ANSWER_MODE") == "local" else
+                                         "mode": "calculated" if result.get("calculated") else
+                                         "local" if os.getenv("COURSE_ANSWER_MODE") == "local" else
                                          "fallback" if result.get("extractive") else "model"}
                 if result.get("show_review_times"):
                     result["review_times"] = (archived_review_segments() or {}).get("recommendations", [])
@@ -212,7 +222,10 @@ def cues(name: str, digest: str):
     r = _recording(name, digest)
     if not r:
         raise HTTPException(404, "找不到这一版字幕。")
-    return [{**r.source(cue), "excerpt": simplified(cue.text)} for cue in r.cues]
+    media = {} if library.enabled() else {
+        "playable": bool(resolve_video_file({"transcript": name, "digest": digest})),
+    }
+    return [{**r.source(cue), **media, "excerpt": simplified(cue.text)} for cue in r.cues]
 
 
 @router.get("/recordings/media")

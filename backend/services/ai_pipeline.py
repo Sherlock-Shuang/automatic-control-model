@@ -98,6 +98,7 @@ def _extraction_messages(image_base64, mime_type):
 保留变量名、函数参数及整体变换的原有写法，不改名、不展开、不合并，不擅自为相邻函数补写参数。
 逐行抄录。哪怕清楚写着 3×3=6，也照抄该行，needs_review=false、review_reasons=[]（若整页都清晰且无批注）。
 同样处理跳步、等价变形、疑似算错或缺少说明的作答，交给评分环节判断。不要用前后式推测笔画。
+清楚写着「极点 s=+K，在右半平面，所以系统稳定」时，照抄正号与结论，不因它们矛盾而标记复核。
 看不清的局部原位写 [无法辨认]，保留周围可见内容，不列猜测候选；review_reasons 指明步骤或区域及具体模糊位置。
 图或框图应记录清楚可见的标注、连线和方向；无法完整确定结构时说明具体缺失并要求复核，不能自行补图。
 
@@ -132,7 +133,7 @@ def _grading_messages(student_steps_json, standard_answer, rubric, question_text
 逐个检查 rubric 评分项：每个 rubric.step_id 必须且只能输出一项，step_id 指评分项 ID，
 不能用学生步骤 ID 代替。不得新增评分项，points_awarded 在 0 到该项满分之间。
 student_step_ids 列出支持本项判断的原始学生 step_id，可多对一或一对多；确无作答时为空。
-没有作答可判零分；识别不清、证据矛盾、题号无法对应、题干或标答不完整则要求复核，不能伪装为确定结论。
+某题空答时按该项零分并说明未作答。学生写出的计算与结论彼此矛盾时，分别按对应评分项判分；字迹不清、学生与教师笔迹无法区分、题号无法对应或标答不完整时标记复核。
 接受等价解法、同义表述和等价代数变形。上游计算错误造成的后续数值差异要说明传递性影响，
 对后续正确方法按照评分细则给方法分，不对同一个错误重复扣分。
 不要依据教师红笔评分、勾叉或批语决定得分。明确指出概念错误、计算错误或逻辑错误及学生证据。
@@ -149,8 +150,10 @@ def node_a_extract_steps(image_base64: str, mime_type: str = "image/jpeg") -> st
     return _response_text(_get_llm("vision").invoke(_extraction_messages(image_base64, mime_type)))
 
 
-async def node_a_extract_steps_async(image_base64: str, mime_type: str = "image/jpeg") -> str:
+async def node_a_extract_steps_async(image_base64: str, mime_type: str = "image/jpeg", *, verify_legibility=False) -> str:
     messages = _extraction_messages(image_base64, mime_type)
+    if verify_legibility:
+        messages[-1].content.append({"type": "text", "text": "再次独立逐行核对原图，保留学生写的每一步及结论。只标记画面导致的识读问题。"})
     return _response_text(await _get_llm("vision").ainvoke(messages))
 
 

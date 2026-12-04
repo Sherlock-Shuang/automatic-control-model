@@ -91,6 +91,17 @@ def create_task(client, payload):
     assert response.status_code == 200, response.text
 
 
+def test_original_preview_matches_first_ocr_page(client):
+    from backend.services.grading import _prepare_pages
+    from test_pdf_utils import make_pdf
+    pdf = make_pdf(pages=2)
+    reply = client.post("/api/assignment/preview", files={"file": ("原题.pdf", pdf, "application/pdf")})
+    assert reply.status_code == 200
+    assert reply.headers["content-type"] == "image/jpeg"
+    assert reply.content == _prepare_pages(pdf, "原题.pdf")[0]
+    assert client.post("/api/assignment/preview", files={"file": ("broken.pdf", b"invalid")}).status_code == 422
+
+
 def keyed_batch(client, task_id, key, uploads):
     return client.post("/api/grade_homework_batch", data={"task_id": task_id},
                        files=[("files", (name, data, "application/octet-stream")) for name, data in uploads],

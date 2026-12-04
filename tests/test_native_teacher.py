@@ -26,6 +26,10 @@ def test_teacher_files_cues_and_index(client, monkeypatch):
     assert posted.status_code == 200 and posted.json()["pages"] == 2
     doc = posted.json()["id"]
     assert client.get("materials/" + doc + "/original").content == text
+    second = client.get("materials/" + doc + "/units/2").json()
+    assert (second["unit"], second["excerpt"]) == (2, "反馈会改变系统的极点。")
+    assert client.get("materials/" + doc + "/units/3").status_code == 404
+    assert client.get("materials/missing/units/1").status_code == 404
     sub = "1\n00:00:02,000 --> 00:00:05,000\n我们来看反馈系统\n".encode()
     assert client.post("subtitles", files={"file": ("课程.srt", sub)}).json() == {"count": 1}
     listed = client.get("materials").json()

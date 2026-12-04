@@ -9,10 +9,15 @@ const replacement = number => ({
   expires: Math.floor(Date.now() / 1000) + 180,
 });
 
-async function browser(t, dispatch, passwords = []) {
+async function browser(t, dispatch, passwords = [], initialUrl = teacher, existingCookie, role = 'teacher') {
   const prompts = [];
+  const location = new URL(initialUrl);
+  const history = {state: {tab:'grading'}, replaceState(state, _title, url) {
+    assert.equal(state, this.state);
+    location.href = url.href;
+  }};
   const document = {
-    querySelector: () => ({content: 'teacher'}),
+    querySelector: () => ({content: role}),
     body: {append() {}},
     createElement(tag) {
       assert.equal(tag, 'dialog');
@@ -29,12 +34,12 @@ async function browser(t, dispatch, passwords = []) {
       };
     },
   };
-  for (const [name, value] of Object.entries({document, location: {origin: teacher}})) {
+  for (const [name, value] of Object.entries({document, location, history})) {
     const previous = Object.getOwnPropertyDescriptor(globalThis, name);
     Object.defineProperty(globalThis, name, {configurable: true, value});
     t.after(() => previous ? Object.defineProperty(globalThis, name, previous) : delete globalThis[name]);
   }
-  let cookie;
+  let cookie = existingCookie;
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     const entry = url === '/course-entry';
     assert.equal(init.credentials, entry ? 'same-origin' : 'omit');
@@ -44,9 +49,109 @@ async function browser(t, dispatch, passwords = []) {
     if (entry && response.headers.has('Set-Cookie')) cookie = response.headers.get('Set-Cookie').split(';')[0];
     return response;
   });
-  const {courseFetch} = await import('./native/course-client.js?test=' + ++moduleIndex);
-  return {courseFetch, prompts};
+  const {courseFetch, coursePageURL, prepareQuestionConnection} = await import('./native/course-client.js?test=' + ++moduleIndex);
+  return {courseFetch, coursePageURL, prepareQuestionConnection, prompts, location};
 }
+
+test('drafting and sending share one connection; a draft never reaches the worker', async t => {
+  let release, entries=0, writes=0;
+  const b=await browser(t, ({entry,init}) => {
+    if (!entry) { writes++; assert.equal(init.method,'POST'); return Response.json({ok:true}); }
+    entries++;
+    return new Promise(resolve => { release=() => resolve(Response.json(replacement(1))); });
+  }, [], 'https://student.example.edu', 'class=test', 'student');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(entries,0);
+  b.prepareQuestionConnection(); b.prepareQuestionConnection();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(entries,1); assert.equal(writes,0);
+  const sending=b.courseFetch('/student/chats',{method:'POST'});
+  release();
+  assert.ok((await sending).ok); assert.equal(entries,1); assert.equal(writes,1);
+});
+
+test('a failed silent connection leaves normal classroom access available', async t => {
+  let entries=0;
+  const b=await browser(t, ({entry}) => {
+    if (!entry) return Response.json({});
+    return ++entries===1 ? Response.json({}, {status:401}) : Response.json(replacement(2));
+  }, [], 'https://student.example.edu', undefined, 'student');
+  b.prepareQuestionConnection();
+  assert.ok((await b.courseFetch('/student/chats',{method:'POST'})).ok);
+  assert.equal(entries,2); assert.deepEqual(b.prompts,[]);
+});
+
+test('opening an invite establishes a cookie without waking a VM or exposing it in the share URL', async t => {
+  const invite = 'x'.repeat(43);
+  const calls = [];
+  const {courseFetch, prompts, location} = await browser(t, ({entry, headers, init}) => {
+    if (!entry) {
+      assert.equal(headers.get('Authorization'), 'Bearer test-ticket-1');
+      return Response.json({items:[]});
+    }
+    calls.push(headers.get('X-Course-Session'));
+    if (headers.has('X-Course-Session')) {
+      assert.equal(headers.get('Authorization'), 'CourseInvite ' + invite);
+      assert.equal(init.redirect, 'error');
+      return Response.json({authenticated:true}, {headers:{'Set-Cookie':'class=test; HttpOnly'}});
+    }
+    assert.equal(headers.get('Cookie'), 'class=test');
+    assert.equal(headers.get('Authorization'), null);
+    return Response.json(replacement(1));
+  }, [], teacher + '/teacher/?chat=saved#invite=' + invite + '&feedback_manage=lesson');
+  assert.deepEqual(calls, ['redeem']);
+  assert.equal(location.href, teacher + '/teacher/?chat=saved#feedback_manage=lesson');
+  assert.deepEqual(await (await courseFetch('/teacher/materials')).json(), {items:[]});
+  assert.deepEqual(calls, ['redeem', null]);
+  assert.deepEqual(prompts, []);
+});
+
+test('an uninvited or mistaken trial link receives role-specific guidance without a password form', async t => {
+  const {courseFetch, prompts, location} = await browser(t, ({entry}) => {
+    assert.ok(entry);
+    return Response.json({access:'invite'}, {status:401});
+  }, [], teacher + '/teacher/?chat=saved#invite=' + 'w'.repeat(43));
+  assert.equal(location.href, teacher + '/teacher/?chat=saved');
+  await assert.rejects(courseFetch('/teacher/materials'), /教师试用链接/);
+  assert.deepEqual(prompts, []);
+});
+
+test('a slow invitation leaves navigation interactive while protected requests wait for its cookie', async t => {
+  const gate = Promise.withResolvers();
+  let protectedTickets = 0;
+  const cleanURL = teacher + '/?chat=saved#feedback_manage=lesson';
+  const {courseFetch, coursePageURL, location} = await browser(t, async ({entry, headers}) => {
+    if (!entry) return Response.json({loaded:true});
+    if (headers.has('X-Course-Session')) {
+      await gate.promise;
+      return Response.json({authenticated:true}, {headers:{'Set-Cookie':'class=test; HttpOnly'}});
+    }
+    protectedTickets++;
+    assert.equal(headers.get('Cookie'), 'class=test');
+    return Response.json(replacement(1));
+  }, [], cleanURL+'&invite='+'q'.repeat(43));
+  assert.equal(coursePageURL().href, cleanURL);
+  const operation = courseFetch('/teacher/materials');
+  assert.equal(protectedTickets, 0);
+  gate.resolve();
+  assert.equal((await operation).status, 200);
+  assert.equal(location.href, cleanURL);
+  assert.equal(protectedTickets, 1);
+});
+
+test('reopening the plain site with a cookie needs neither an invite nor a password', async t => {
+  let calls = 0;
+  const {courseFetch, prompts} = await browser(t, ({entry, headers}) => {
+    calls++;
+    if (!entry) return Response.json({ready:true});
+    assert.equal(headers.get('Authorization'), null);
+    assert.equal(headers.get('Cookie'), 'class=saved');
+    return Response.json(replacement(1));
+  }, [], teacher, 'class=saved');
+  assert.equal(calls, 0);
+  assert.deepEqual(await (await courseFetch('/teacher/materials')).json(), {ready:true});
+  assert.deepEqual(prompts, []);
+});
 
 test('course password is sent only to the page origin; the cookie renews the next ticket', async t => {
   let issued = 0;
@@ -134,6 +239,23 @@ test('losing the reply to a classroom mutation does not submit it twice', async 
   await assert.rejects(courseFetch('/teacher/lesson/close', {method:'POST', body:'{"lesson_id":"sample"}',
     headers:{'Idempotency-Key':'a-header-alone-cannot-make-this-safe'}}), /connection closed/);
   assert.equal(writes, 1);
+});
+
+test('consecutive writes can share a fresh connection; later writes renew before submission', async t => {
+  let now = 0, issued = 0;
+  const received = [];
+  t.mock.method(performance, 'now', () => now);
+  const {courseFetch} = await browser(t, ({entry, headers}) => {
+    if (entry) return Response.json(replacement(++issued));
+    received.push(headers.get('Authorization'));
+    return Response.json({ok: true});
+  });
+  await courseFetch('/teacher/lesson/close', {method:'POST'});
+  now += 1000;
+  await courseFetch('/teacher/lesson/close', {method:'POST'});
+  now += 16000;
+  await courseFetch('/teacher/lesson/close', {method:'POST'});
+  assert.deepEqual(received, ['Bearer test-ticket-1', 'Bearer test-ticket-1', 'Bearer test-ticket-2']);
 });
 
 test('a confirmed idle gate rejection reconnects a write that never reached the app', async t => {

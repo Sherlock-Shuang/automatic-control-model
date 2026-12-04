@@ -28,6 +28,8 @@ class RubricDraftRequest(BaseModel):
 class RubricDraftResponse(BaseModel):
     rubric: list[RubricItem]
     note: str
+    confirm_total: bool = False
+    evidence: dict[int, str] = Field(default_factory=dict)
 
 
 class TaskCreateRequest(BaseModel):

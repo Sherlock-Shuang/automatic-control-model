@@ -21,8 +21,33 @@ def prepare(role):
     contents = index.read_text(encoding="utf-8")
     if "<head>" not in contents:
         raise ValueError("Missing head in classroom page.")
-    index.write_text(contents.replace("<head>", f'<head><base href="/{role}/"><meta name="course-role" content="{role}">', 1), encoding="utf-8")
-    shutil.copyfile(src / "course-client.js", public / "course-client.js")
+    # Both role sites serve the same local fonts. The normal source HTML can
+    # also be opened from a dev server without running the release builder.
+    fonts = public / "course-fonts"
+    shutil.copytree(src / "course-fonts", fonts)
+    for name in ("course-fonts/fonts.css", "course-theme.css"):
+        link = f'<link rel="stylesheet" href="/{name}">'
+        contents = contents.replace(link, f'<style>{(src / name).read_text(encoding="utf-8")}</style>')
+    # Each role has a single document. Ship its small stylesheets with that
+    # document so even the first paint on a phone takes no extra round trip.
+    for css in role_dir.glob("*.css"):
+        link = f'<link rel="stylesheet" href="./{css.name}">'
+        contents = contents.replace(link, f'<style>{css.read_text(encoding="utf-8")}</style>')
+    # The static role modules all share the connection client. Discover these
+    # dependencies from the HTML instead of waiting for nested imports over the network.
+    modules = ["/course-client.js", "/quick-find.js", *(f"/{role}/{p.name}" for p in sorted(role_dir.glob("*.js")) if p.stem != role)]
+    preload = "".join(f'<link rel="modulepreload" href="{path}">' for path in modules)
+    # Navigation must accept a click even before the first module arrives.
+    startup = (src / "startup.js").read_text(encoding="utf-8")
+    quick_styles = (src / "quick-find.css").read_text(encoding="utf-8")
+    contents = contents.replace('<meta charset="utf-8">', '', 1)
+    head = f'<head><meta charset="utf-8"><base href="/{role}/"><meta name="course-role" content="{role}">{preload}<style>{quick_styles}</style><script>{startup}</script>'
+    shell = (src / "course-shell.js").read_text(encoding="utf-8")
+    contents = contents.replace('<script src="/course-shell.js"></script>', f"<script>{shell}</script>")
+    index.write_text(contents.replace("<head>", head, 1), encoding="utf-8")
+    for shared in ("course-client.js", "quick-find.js"):
+        shutil.copyfile(src / shared, public / shared)
+    shutil.copyfile(src / "course-mark.svg", public / "course-mark.svg")
     paths = ["/", "/" + role, "/" + role + "/"]
     if role == "student":
         paths.extend(["/chat", "/chat/"])

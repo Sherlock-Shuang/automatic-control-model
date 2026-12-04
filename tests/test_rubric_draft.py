@@ -26,6 +26,16 @@ def test_source_marks_are_retained(monkeypatch):
                    [("求出增益", 4, "求出增益 4分"), ("列出判据", 6, "列出判据 6分")])
     assert [x["points"] for x in result["rubric"]] == [4, 6]
     assert "标注" in result["note"]
+    assert result["evidence"]["1"] == "标准答案「求出增益 4分」"
+    assert result["confirm_total"]
+
+
+def test_incomplete_subtotal_is_not_claimed_as_paper_total(monkeypatch):
+    question = "第一题 判断稳定性（满分6分）。\n第二题 画出框图。"
+    result = draft(monkeypatch, question, "参照教材。", [])
+    assert result["confirm_total"]
+    assert "按原文总分 6" not in result["note"]
+    assert "建议满分" in result["note"]
 
 
 @pytest.mark.parametrize(("header", "scale", "note"), [
@@ -79,6 +89,15 @@ def test_conflicting_marks_for_one_question_are_flagged(monkeypatch):
     result = draft(monkeypatch, "第一题（5分）写出结构。", "第一题（8分）结构如下。",
                    [("求出结构", 5, "第一题（5分）"), ("求出结构", 8, "第一题（8分）")])
     assert "第一题出现不同配分" in result["note"]
+
+
+@pytest.mark.parametrize("question", [
+    "自动控制原理练习（满分10分）\n求闭环极点。",
+    "第一题（6分）求阶跃响应。\n第二题（4分）判断稳定性。",
+])
+def test_ten_point_assignment_survives_invalid_model_plan(monkeypatch, question):
+    result = draft(monkeypatch, question, "参考答案。", [("综合评分", 100, "")])
+    assert [row["points"] for row in result["rubric"]] == [10]
 
 
 def test_provider_failure_does_not_require_entering_a_rubric(monkeypatch):

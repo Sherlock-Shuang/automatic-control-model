@@ -15,6 +15,7 @@ SITE = ROOT / "deploy" / "native"
 def test_teacher_upload_review_and_grade_export():
     tasks, reports, control, batches, dispatches, errors = [], [], {}, {}, [], []
     hold_upload = {"答卷2.png": True}
+    first_list = []
     reviewed = {"step_id": 1, "student_step_description": "写出传递函数", "points_awarded": 5}
     head = {"Access-Control-Allow-Origin": "https://teacher.test", "Access-Control-Allow-Headers": "*"}
 
@@ -53,6 +54,9 @@ def test_teacher_upload_review_and_grade_export():
         route_key = path.removeprefix("/course-native/teacher")
         task_id = tasks[0]["task_id"] if tasks else ""
         if route_key == "/grading/tasks":
+            if not first_list:
+                first_list.append(route)
+                return
             data = {"tasks": tasks}
         elif route_key == "/grading/tasks/other":
             data = dict(control,task_id="other",title="另一项作业")
@@ -60,6 +64,8 @@ def test_teacher_upload_review_and_grade_export():
             data = {"criteria": []}
         elif route_key == "/grading/tasks/other/batches":
             data = {"batches": []}
+        elif route_key == "/grading/assignment/preview":
+            return route.fulfill(body=picture,content_type="image/png",headers=head)
         elif route_key in ("/grading/assignment/transcribe", "/grading/standard_answer/transcribe"):
             assert b'filename=' in req.post_data_buffer
             data = {"draft": "求闭环传递函数" if "/assignment/" in route_key else "G/(1+GH)", "page_count": 1}
@@ -110,7 +116,11 @@ def test_teacher_upload_review_and_grade_export():
             reports[0].update(status="reviewed", total_score=4)
             data = reports[0]
         elif route_key == "/grading/tasks/" + task_id + "/grades.csv":
-            return route.fulfill(content_type="text/csv", body="成绩\n4", headers=head)
+            pending = sum(b["queued"] + b["running"] for b in batches.values())
+            return route.fulfill(content_type="text/csv", body="成绩\n4", headers={
+                **head, "Access-Control-Expose-Headers":"X-Course-Grade-Pending, X-Course-Grade-Reports",
+                "X-Course-Grade-Pending":str(pending), "X-Course-Grade-Reports":str(len(reports)),
+            })
         else:
             errors.append(path)
             return route.fulfill(status=404, headers=head)
@@ -126,23 +136,63 @@ def test_teacher_upload_review_and_grade_export():
         context = browser.new_context()
         context.route("**/*", reply)
         page = context.new_page()
+        page.add_init_script("localStorage.setItem('course-teacher-last-assignment','old-class')")
         page.set_default_timeout(10000)
         page.on("pageerror", lambda e: errors.append(str(e)))
-        page.goto("https://teacher.test/")
+        with page.expect_request(lambda req: req.url.endswith("/teacher/grading/tasks")):
+            page.goto("https://teacher.test/")
         picture = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jkV8AAAAASUVORK5CYII=")
-        for selector, filename in (("#question-file", "题.png"), ("#answer-file", "解.png")):
-            page.locator(selector).set_input_files({"name": filename, "mimeType": "image/png", "buffer": picture})
+        page.locator("#task-list-status").get_by_text("正在读取作业列表…").wait_for()
+        assert page.locator("[data-step='prepare']").get_attribute("aria-current") == "step"
+        assert page.locator("[data-step='batch-upload']").is_disabled()
+        page.locator("#question-file").set_input_files({"name":"题.png","mimeType":"image/png","buffer":picture})
+        page.wait_for_function("document.querySelector('#task-title').value === '题'")
+        assert first_list
+        first_list[0].fulfill(json={"tasks":[{"task_id":"old-class","title":"之前的作业"}]},headers=head)
+        page.locator("#task-list-status").wait_for(state="hidden")
+        assert page.locator("#tasks").input_value() == ""
+        page.get_by_role("button", name="预览原题首页").click()
+        page.get_by_role("dialog", name="题.png").wait_for()
+        page.wait_for_function("document.querySelector('#original-preview-page').naturalWidth === 1")
+        page.get_by_role("button", name="关闭", exact=True).click()
+        page.click("#recognize")
+        page.get_by_text("请先选择标准答案",exact=False).wait_for()
+        page.locator("#answer-file").set_input_files({"name":"解.png","mimeType":"image/png","buffer":picture})
         page.click("#recognize")
         page.get_by_text("评分草稿已生成", exact=False).wait_for()
+        assert page.locator("#question-file-label").inner_text() == "题.png"
+        assert page.get_by_text("已添加 2 / 2").is_visible()
+        assert page.locator(".original").first.locator(".file-size").inner_text() == str(len(picture)) + " B"
+        assert page.locator("#rubric-total").inner_text() == "合计 5 分"
+        page.get_by_label("满分", exact=True).fill("7")
+        assert page.locator("#rubric-total").inner_text() == "合计 7 分"
+        page.get_by_label("满分", exact=True).fill("5")
         page.click("#save-task")
         page.locator("#grading-area").wait_for()
+        assert page.locator("[data-step='batch-upload']").get_attribute("aria-current") == "step"
+        assert not page.locator(".prepare-card").is_visible() and not page.locator("#grade-review").is_visible()
+        assert page.locator("#task-name").inner_text() == "题"
+        page.locator("[data-step='prepare']").click()
+        assert page.locator("#question-file-label").inner_text() == "题.png"
+        assert page.get_by_role("button", name="下载答案").is_visible()
+        page.locator("[data-step='batch-upload']").click()
         files = [{"name": f"答卷{i}.png", "mimeType": "image/png", "buffer": picture} for i in (1,2)]
-        page.locator("#submissions").set_input_files(files)
+        page.locator("#submissions").set_input_files([files[0], {**files[1],"name":"误选.png"}])
+        page.locator("#submissions").set_input_files({**files[0],"name":"格式不符.txt"})
+        page.get_by_text("格式不符.txt",exact=False).wait_for()
+        page.locator("#pending-count").click()
+        page.get_by_role("button",name="移除 误选.png").click()
+        page.locator(".batch-picker").evaluate("""label => {
+            const dt = new DataTransfer();
+            dt.items.add(new File(['mock'],'答卷2.png',{type:'image/png'}));
+            label.dispatchEvent(new DragEvent('drop',{bubbles:true,dataTransfer:dt}));
+        }""")
+        page.get_by_text("待上传 2 份答卷",exact=True).wait_for()
         page.click("#grade")
         page.get_by_text("部分答卷未传完",exact=False).wait_for()
         assert not dispatches
         hold_upload.clear()
-        page.locator("#batch-actions input[type=file]").set_input_files(files[1])
+        page.locator("#batch-actions input[type=file]").set_input_files({**files[1],"buffer":b"mock"})
         page.get_by_text("现在可以关闭网页",exact=False).wait_for()
         page.close()
         batch = next(iter(batches.values()))
@@ -165,19 +215,39 @@ def test_teacher_upload_review_and_grade_export():
         page.get_by_role("button",name="重试失败的 1 份").click()
         page.get_by_text("后台已接收重试请求",exact=False).wait_for()
         assert len(dispatches) == 2 and dispatches[-1]["generation"] == 0
+        page.locator("[data-step='grade-review']").click()
+        assert not page.locator("#batch-upload").is_visible() and page.locator("#grade-review").is_visible()
+        page.select_option("#report-filter","needs_review")
+        page.get_by_text("没有符合这个状态的答卷。").wait_for()
+        page.select_option("#report-filter","graded")
         page.get_by_text("查看与复核").click()
         page.get_by_label("得分（满分 5）").fill("4")
         page.get_by_label("复核人").fill("测试教师")
         page.get_by_label("复核说明").fill("核对原卷后调整")
         page.get_by_text("确认复核成绩").click()
         page.get_by_text("复核结果已保存", exact=False).wait_for()
+        confirmations = []
+        def accept_snapshot(dialog):
+            confirmations.append(dialog.message)
+            dialog.accept()
+        page.once("dialog", accept_snapshot)
         with page.expect_download() as event:
             page.click("#grade-csv")
-        assert event.value.suggested_filename.endswith("_成绩表.csv")
+        assert "_处理中_" in event.value.suggested_filename and confirmations
         assert event.value.path().read_text(encoding="utf-8") == "成绩\n4"
+        batch.update(state="completed", queued=0, done=2)
+        with page.expect_download() as final:
+            page.click("#grade-csv")
+        assert "_成绩表_" in final.value.suggested_filename
         tasks.append(dict(control,task_id="other",title="另一项作业"))
+        tasks.extend(dict(control,task_id=f"history-{i}",title=f"历史作业 {i}") for i in range(7))
         page.click("#reload-tasks")
-        page.select_option("#tasks","other")
+        search = page.get_by_role("searchbox", name="按作业名称查找")
+        search.fill("找不到的标题")
+        page.get_by_text("没有找到匹配的作业。").wait_for()
+        assert page.locator("#tasks").input_value() == batch["task_id"]
+        search.fill("另一项")
+        search.press("Enter")
         page.locator("#batch-empty").wait_for()
         assert page.locator("#batch-panel").is_hidden()
         assert "答卷1.png" not in page.locator("#reports").inner_text()

@@ -1,24 +1,83 @@
-import { $, api, button, download, el, loadValue, notice, response, rich, run, saveValue, sourceTitle } from './ui.js';
+import { coursePageURL, prepareQuestionConnection } from '/course-client.js';
+import { bindQuickFind } from '/quick-find.js';
+import { $, api, button, download, el, loadValue, notice, response, rich, run, saveValue, sourceTitle, streamRenderer } from './ui.js';
 import { courseLibrary } from './library.js';
 
 const titles = {chat:'课程答疑',library:'课程资料',notes:'学习笔记',feedback:'课堂反馈'};
-const suggestions = ['闭环极点为什么决定系统稳定性？','什么是稳态误差？','老师在哪段视频讲过奈奎斯特判据？'];
 const initial = new URLSearchParams(location.search);
 let token = initial.get('chat'), messages = [], view = 'chat', busy = false, attached, loading = false;
-let recents = loadValue('recents', []), epoch = 0, toastImageUrls = [];
-if (!Array.isArray(recents)) recents = [];
+const historyPrefix = 'ac.student.history.';
+let recents = [], epoch = 0, toastImageUrls = [];
+let pendingChat, chatScroll, imagePreviewURL;
+function readHistory() {
+  const legacy = loadValue('recents', []);
+  const entries = new Map();
+  for (const row of Array.isArray(legacy) ? legacy : []) {
+    if (typeof row?.token === 'string' && typeof row.title === 'string') entries.set(row.token, row);
+  }
+  let keys;
+  try { keys = Object.keys(localStorage); } catch { return [...entries.values()]; }
+  for (const key of keys) {
+    if (!key.startsWith(historyPrefix)) continue;
+    const row = loadValue(key.slice('ac.student.'.length));
+    if (typeof row?.token === 'string' && typeof row.title === 'string') entries.set(row.token, row);
+  }
+  return [...entries.values()].sort((a, b) => (b.updated || 0) - (a.updated || 0));
+}
+recents = readHistory();
+window.addEventListener('storage', event => {
+  if (event.key !== null && !event.key.startsWith(historyPrefix)) return;
+  recents = readHistory();
+  recentList();
+});
 function chatPath(suffix = '') { return '/chats/' + encodeURIComponent(token) + suffix; }
+function draftKey(chat) { return chat ? 'draft.chat.' + chat : 'draft.new'; }
+function saveDraft() {
+  const text = $('#question').value;
+  saveValue(draftKey(token), text || null);
+}
+let attemptedWarmup = false, warmupTimer;
+function onQuestionEdited() {
+  if (attemptedWarmup || warmupTimer) return;
+  warmupTimer = setTimeout(() => {
+    warmupTimer = undefined;
+    if (busy || document.hidden || view !== 'chat' ||
+        ($('#question').value.trim().length < 3 && !$('#question-image').files.length)) return;
+    attemptedWarmup = true;
+    prepareQuestionConnection();
+  }, 1000);
+}
+function updateSend() {
+  const send = $('#send');
+  send.disabled = busy || loading || (!$('#question').value.trim() && !$('#question-image').files.length);
+  send.setAttribute('aria-busy', String(busy));
+  send.setAttribute('aria-label', busy ? '正在回答' : '发送');
+  send.title = send.getAttribute('aria-label');
+}
+function icon(name) {
+  const ns = 'http://www.w3.org/2000/svg', svg = document.createElementNS(ns, 'svg');
+  const use = document.createElementNS(ns, 'use');
+  use.setAttribute('href', '#i-' + name); svg.setAttribute('aria-hidden', 'true');
+  svg.append(use); return svg;
+}
 function remember() {
   if (!token) return;
-  recents = [{token,title:messages.find(m => m.role === 'user')?.content?.slice(0,38) || '新对话'},
-    ...recents.filter(row => row.token !== token)].slice(0,12);
-  saveValue('recents', recents); recentList();
+  saveValue('history.' + token, {token, title: messages.find(m => m.role === 'user')?.content || '新对话', updated: Date.now()});
+  recents = readHistory();
+  recentList();
 }
 function recentList() {
   const list = $('#recent-list'); list.replaceChildren();
-  for (const r of recents) {
+  for (const r of recents.slice(0, 12)) {
     const b = button(r.title, () => openChat(r.token)); b.toggleAttribute('selected', r.token === token); list.append(b);
   }
+}
+function updateHeading() {
+  const question = view === 'chat' && (messages.find(m => m.role === 'user')?.content ||
+    $('#messages .user p')?.textContent || recents.find(r => r.token === token)?.title);
+  const heading = question ? question.replace(/\s+/g, ' ').trim() : titles[view];
+  $('#title').textContent = heading; $('#title').title = heading;
+  document.title = heading.slice(0, 50) + ' · 自动控制原理';
 }
 function setUrl() {
   const url = new URL(location.href);
@@ -27,12 +86,27 @@ function setUrl() {
   $('#copy-chat').hidden = !token || view !== 'chat';
 }
 async function ensureChat() {
-  if (!token) { token=(await api('/chats','POST')).token;setUrl();remember(); }
+  if (!token) {
+    pendingChat ??= api('/chats','POST').then(result=>{
+      // A new follow-up may already have been typed while the conversation was being created.
+      if (loadValue(draftKey(null), '') === $('#question').value) saveValue(draftKey(null), null);
+      token=result.token;saveDraft();setUrl();remember();return token;
+    }).finally(()=>{pendingChat=null;});
+    return pendingChat;
+  }
   return token;
 }
 async function openChat(next) {
   if (busy) { notice('等这次回答完成后再切换对话。'); return; }
-  token = next; messages = []; attached = null; $('#question').value='';$('#question-image').value='';chips();
+  if (pendingChat) { notice('正在创建对话，请稍后再切换。'); return; }
+  if ($('#reader').open) library.close();
+  chatScroll=null;
+  const field = $('#question');
+  if (epoch) $('#question-image').value='';
+  token = next; messages = []; attached = null;
+  if (!epoch && field.value) saveDraft();
+  else field.value = loadValue(draftKey(token), '');
+  chips();
   const key=++epoch; loading=Boolean(next);setUrl();recentList();await show('chat');
   if (!next) return;
   try {
@@ -42,34 +116,101 @@ async function openChat(next) {
     if (key !== epoch) return;
     $('#messages').replaceChildren(el('p',e.message,'status'),button('重新读取对话',()=>openChat(next)));
     return;
-  } finally { if(key===epoch) loading=false; }
-  if (view === 'chat') renderChat();
+  } finally { if(key===epoch) {loading=false;updateSend();} }
+  if (view === 'chat') {
+    renderChat();
+    if(messages.length)window.scrollTo(0,document.documentElement.scrollHeight);
+  }
 }
 function chips() {
+  if (imagePreviewURL) { URL.revokeObjectURL(imagePreviewURL); imagePreviewURL = undefined; }
   const wrap=$('#attachments');wrap.replaceChildren();
   const file=$('#question-image').files[0];
-  if(file)wrap.append(button(file.name+' ×',()=>{$('#question-image').value='';chips();}));
-  if(attached)wrap.append(button(attached.label+' ×',()=>{attached=null;chips();}));
+  function attachment(name, leading, remove, quote) {
+    const chip = el('div', null, 'attachment'), clear = button('', () => {
+      remove(); chips(); $('#question').focus();
+    });
+    clear.ariaLabel = '移除' + name;
+    clear.title = clear.ariaLabel;
+    clear.append(icon('close'));
+    const caption = el('span', name);
+    if (quote) {
+      chip.classList.add('passage-attachment');
+      caption.append(el('q',quote)); caption.title = quote;
+    }
+    chip.append(leading, caption, clear);
+    wrap.append(chip);
+  }
+  if (file) {
+    const thumbnail = el('img');
+    thumbnail.alt = ''; thumbnail.onerror = () => { thumbnail.hidden = true; };
+    imagePreviewURL = URL.createObjectURL(file); thumbnail.src = imagePreviewURL;
+    attachment(file.name, thumbnail, () => { $('#question-image').value = ''; });
+  }
+  if(attached)attachment(attached.ref.quote?'教材 · 第 '+attached.ref.page+' 页':attached.label,
+    icon('book'),()=>{attached=null;},attached.ref.quote);
+  updateSend();
 }
 async function saveNote(data) {
   await ensureChat();
   const result=await api(chatPath('/notes'),'POST',data);
+  if (view === 'notes') await show('notes');
   notice(result.added?'已存入这条对话的学习笔记。':'这条笔记已经保存。');
 }
 const library = courseLibrary((ref,label,file)=>{
   if (file) { const files=new DataTransfer();files.items.add(file);$('#question-image').files=files.files; }
   attached={ref,label};show('chat');chips();$('#question').focus();
 },saveNote);
-function askExample(q) { $('#question').value=q;$('#question').focus(); }
+function askExample(q) {
+  const field = $('#question');
+  const previousSample = [...document.querySelectorAll('[data-question]')].some(item=>item.dataset.question===field.value);
+  if (!field.value || previousSample) field.value=q;
+  else if (field.selectionStart!==field.selectionEnd) field.setRangeText(q,field.selectionStart,field.selectionEnd,'end');
+  else field.value=field.value.trimEnd()+'\n'+q;
+  saveDraft();updateSend();field.focus();onQuestionEdited();
+}
+function latestInView() {
+  return view==='chat' && document.documentElement.scrollHeight - window.innerHeight - window.scrollY < 90 &&
+    !$('#reader').matches(':modal') && !window.getSelection()?.toString();
+}
+function setQuestionImage(file) {
+  const files = new DataTransfer();
+  if (file) files.items.add(file);
+  $('#question-image').files = files.files;
+}
+function acceptImage(file) {
+  if (!['image/png','image/jpeg','image/webp'].includes(file.type)) {
+    notice('请选择 PNG、JPG 或 WebP 格式的题图。'); return false;
+  }
+  if (file.size > 20*1024*1024) { notice('请选择 20 MB 以内的题图。'); return false; }
+  setQuestionImage(file); chips(); notice(''); onQuestionEdited(); return true;
+}
+function assistantLabel(target, extractive) {
+  const mark = el('img', null, 'assistant-mark');
+  mark.src = '/course-mark.svg'; mark.alt = '';
+  target.className='meta';target.replaceChildren(mark,extractive?'课程资料摘答':'课程助教');
+}
 function assistant(container, data, turn) {
-  container.replaceChildren(el('div',data.extractive?'课程资料摘答':'课程助教','meta'));
+  const label=el('div');assistantLabel(label,data.extractive);container.replaceChildren(label);
   const content=el('div',null,'answer-body');
   rich(content,data.content,data.sources || [], s=>library.open(s,turn));container.append(content);
   if(data.error)container.append(el('p',data.image_error || data.error_hint || '回答暂未完成，可以重新提问。','hint'));
   if(data.sources?.length){
-    const row=el('div',null,'sources');
-    for(const s of data.sources)row.append(button('['+s.id+'] '+sourceTitle(s),()=>library.open(s,turn)));
-    container.append(row);
+    const extra=el('div',null,'sources');
+    const identifiers=new Set((data.content || '').match(/\[[SVP]\d+\]/g) || []);
+    const related=data.sources.filter(s=>!identifiers.has('['+s.id+']'));
+    for(const s of related) {
+      const location=s.kind==='video' && s.time_range?'课堂讲解 '+s.time_range:sourceTitle(s);
+      const item=button(location,()=>library.open(s,turn));
+      item.prepend(icon(s.kind==='video'?'audio':s.kind==='material'?'note':'book'));
+      item.title=[s.title,location].filter(Boolean).join(' · ');
+      extra.append(item);
+    }
+    if(extra.childElementCount) {
+      const more=el('details',null,'more-sources');
+      more.append(el('summary','相关资料（'+extra.childElementCount+'）'),extra);
+      container.append(more);
+    }
   }
   if(data.show_review_times && Array.isArray(data.review_times) && data.review_times.length) {
     for(const [name, interval] of data.review_times) container.append(el('p', name + ' · 约 ' + interval, 'hint'));
@@ -77,7 +218,16 @@ function assistant(container, data, turn) {
   }
   if(turn){
     const actions=el('div',null,'actions');
-    if(data.content && !data.error)actions.append(button('存入笔记',()=>saveNote({turn})));
+    if(data.content && !data.error) {
+      const copy = button('', async () => {
+        await navigator.clipboard.writeText(data.content);
+        copy.replaceChildren(icon('check')); notice('已复制这条回答。');
+        setTimeout(() => copy.replaceChildren(icon('copy')), 1600);
+      });
+      copy.ariaLabel = '复制回答'; copy.title = '复制回答'; copy.append(icon('copy'));
+      const save = button('存入笔记',()=>saveNote({turn})); save.prepend(icon('note'));
+      actions.append(copy, save);
+    }
     if(data.measurement)actions.append(button('导出本题评测样本',()=>{
       const allowed=['id','kind','title','chapter','excerpt','location','page','unit','time_range'];
       const sources=(data.sources || []).map(s=>Object.fromEntries(allowed.filter(k=>s[k]!==undefined).map(k=>[k,s[k]])));
@@ -87,30 +237,38 @@ function assistant(container, data, turn) {
         .replace(/([?&](?:amp;)?(?:chat|feedback_manage)=)[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g,'$1…');
       download(new Blob([json],{type:'application/json'}),'课程问答评测.json');
     }));
-    actions.append(button('从这里继续',async()=>{ const r=await api(chatPath('/fork'),'POST',{turn});await openChat(r.token); }));
+    const fork = button('从这里继续',async()=>{ const r=await api(chatPath('/fork'),'POST',{turn});await openChat(r.token); });
+    fork.prepend(icon('fork')); actions.append(fork);
     if(data.error)actions.append(button('重新提问',()=>askExample(messages[(turn-1)*2]?.content || '')));
     container.append(actions);
   }
 }
 function userMessage(msg, turn) {
-  const node=el('article',null,'message user');node.append(el('p',msg.content));
+  const node=el('article',null,'message user');
+  const selection=messages[turn*2-1]?.reading_source;
+  if (selection?.quote) node.append(quotedPassage(selection));
+  node.append(el('p',msg.content));
   if(msg.image)node.append(button('查看题图 · '+msg.image.name,async()=>{
     const res=await response(chatPath('/images/'+turn));const url=URL.createObjectURL(await res.blob());toastImageUrls.push(url);
     const img=el('img');img.src=url;img.alt=msg.image.name;
-    node.replaceChildren(el('p',msg.content),img);
+    node.replaceChildren(...(selection?.quote ? [quotedPassage(selection)] : []), el('p',msg.content),img);
     if(msg.image.transcript){const d=el('details');d.append(el('summary','识图文字'),el('p',msg.image.transcript));node.append(d);}
   }));
   return node;
 }
+function quotedPassage(source) {
+  const item=button('教材 · 第 '+source.page+' 页',()=>library.open(source),'asked-passage');
+  item.append(el('q',source.quote)); item.title='回到所选原文';
+  return item;
+}
 function renderChat() {
   const box=$('#messages');box.replaceChildren();for(const url of toastImageUrls)URL.revokeObjectURL(url);toastImageUrls=[];
+  const empty=!loading && !messages.length;
+  $('#chat-view').classList.toggle('is-empty',empty);
+  $('#question').placeholder=empty?'哪一段没读懂？也可以贴一张题图…':'继续提问…';
+  updateHeading();
+  updateSend();
   if(loading){box.append(el('p','正在读取对话…','status'));return;}
-  if(!messages.length) {
-    const welcome=el('div',null,'welcome'), samples=el('div',null,'samples');
-    welcome.append(el('h2','今天想弄懂哪个问题？'),el('p','从一个概念、一道题或一段课堂讲解开始。点击回答里的引用，可以翻看教材原页或找到老师讲过的那一分钟。'));
-    for(const q of suggestions)samples.append(button(q,()=>askExample(q)));
-    welcome.append(samples);box.append(welcome);return;
-  }
   messages.forEach((m,i)=>{
     const turn=Math.floor(i/2)+1;
     if(m.role==='user')box.append(userMessage(m,turn));
@@ -135,12 +293,21 @@ async function send(e) {
   const field=$('#question'), image=$('#question-image').files[0], q=field.value.trim() || (image?'请帮我分析这道题。':'');
   if(!q){field.focus();return;}
   if(image?.size>20*1024*1024){notice('请选择 20 MB 以内的题图。');return;}
-  busy=true;$('#send').disabled=true;
+  const old=attached, draft=field.value, before=messages.length;
+  busy=true;$('#chat-view').classList.remove('is-empty');
+  field.placeholder='继续提问…';
+  field.value='';saveDraft();$('#question-image').value='';attached=null;chips();
   const box=$('#messages');if(!messages.length)box.replaceChildren();
-  const user=el('article',null,'message user');user.append(el('p',q));if(image)user.append(el('small',image.name));box.append(user);
-  const node=el('article',null,'message'), status=el('div','正在连接课程助教…','status'), text=el('div',null,'answer-body');
+  const user=el('article',null,'message user');
+  if(old?.ref.quote)user.append(quotedPassage(old.ref));
+  user.append(el('p',q));if(image)user.append(el('small',image.name));box.append(user);
+  updateHeading();
+  const node=el('article',null,'message'), status=el('div','正在连接课程助教…','status awaiting'), text=el('div',null,'answer-body');
+  status.setAttribute('role','status');
   node.append(status,text);box.append(node);
-  const before=messages.length, old=attached;let frame, current='', saved=false;
+  window.scrollTo(0,document.documentElement.scrollHeight);
+  const paint=streamRenderer(text);
+  let frame, current='', saved=false;
   try {
     await ensureChat();
     const payload=new FormData();payload.set('question',q);if(image)payload.set('image',image);if(old)payload.set('reference',JSON.stringify(old.ref));
@@ -149,34 +316,55 @@ async function send(e) {
       if(event.type==='status')status.textContent=event.text;
       if(event.type==='delta'){
         current+=event.text;
-        if(!frame)frame=requestAnimationFrame(()=>{frame=null;rich(text,current);});
+        if(!frame)frame=requestAnimationFrame(()=>{
+          frame=null;
+          const follow=latestInView();
+          if(status.className!=='meta')assistantLabel(status,false);
+          paint(current);
+          if(follow)window.scrollTo(0,document.documentElement.scrollHeight);
+        });
       }
       if(event.type==='error')throw Error(event.text);
       if(event.type==='result'){
-        saved=true;messages.push({role:'user',content:q,...(image?{image:{name:image.name}}:{})},event.answer);
-        assistant(node,event.answer,messages.length/2);remember();
+        if(frame){cancelAnimationFrame(frame);frame=null;}
+        const follow=latestInView();
+        saved=true;
+        const asked={role:'user',content:q,...(image?{image:{name:image.name}}:{})};
+        messages.push(asked,event.answer);
+        user.replaceWith(userMessage(asked,messages.length/2));assistant(node,event.answer,messages.length/2);remember();
+        if(follow)window.scrollTo(0,document.documentElement.scrollHeight);
       }
     });
     if(!saved)throw Error('这次连接中断了。');
-    field.value='';$('#question-image').value='';attached=null;chips();renderChat();
   } catch(error) {
     if(frame)cancelAnimationFrame(frame);
-    let synchronized=false;
+    let synchronized=saved;
     if(token && !saved) {
       try {const latest=await api(chatPath());
         if(latest.messages.length>before && latest.messages.slice(before).some(m=>m.role==='user' && m.content===q)) {
           messages=latest.messages;remember();renderChat();synchronized=true;
-          field.value='';$('#question-image').value='';attached=null;chips();
         }
       } catch { /* Keep the question and any partial answer available. */ }
     }
-    if(!synchronized){status.textContent=error.message+' 问题已留在输入框，可核对历史后重试。';rich(text,current);
-      node.append(button('重新读取已保存的对话',async()=>{if(token){messages=(await api(chatPath())).messages;remember();renderChat();}}));}
-  } finally {if(frame)cancelAnimationFrame(frame);busy=false;$('#send').disabled=false;}
+    if(!synchronized){
+      const restoreIfEmpty = () => {
+        if(field.value || $('#question-image').files.length || attached) return false;
+        field.value=draft;saveDraft();if(image)setQuestionImage(image);attached=old;chips();return true;
+      };
+      status.className='status';
+      const restored=restoreIfEmpty();
+      status.textContent=error.message+(restored?' 已恢复本次提问，可以修改后重试。':'');
+      rich(text,current);
+      if(!restored)
+        node.append(button('恢复本次提问',()=>{if(!restoreIfEmpty())notice('请先处理输入框中的草稿。');}));
+      if(token)node.append(button('重新读取已保存的对话',async()=>{messages=(await api(chatPath())).messages;remember();renderChat();}));
+    }
+  } finally {if(frame)cancelAnimationFrame(frame);busy=false;updateSend();}
 }
 
 async function renderNotes(target) {
   if(!token){target.append(el('p','在回答或教材摘录旁点「存入笔记」，就能在这里回看。','hint'));return;}
+  target.replaceChildren(el('p', '正在加载学习笔记…', 'hint'));
   const list=await api(chatPath('/notes')); target.replaceChildren();
   if(!list.length){target.append(el('p','这条对话还没有学习笔记。打开一条回答或课程资料，即可收藏。','hint'));return;}
   target.append(button('导出 Markdown',async()=>download(await (await response(chatPath('/notes/export'))).blob(),'自动控制原理-学习笔记.md')));
@@ -232,22 +420,94 @@ function feedback(target) {
   });};
   if(code.value)form.requestSubmit();
 }
-async function show(next) {
-  if(busy && next!=='chat'){notice('等这次回答完成后再切换。');return;}
-  view=next;$('#title').textContent=titles[next];document.title=titles[next]+' · 自动控制原理';
+async function show(next, libraryType='教材') {
+  const changed=view!==next;
+  if(changed && view==='chat')chatScroll={top:window.scrollY, atEnd:latestInView()};
+  view=next;updateHeading();
   for(const n of document.querySelectorAll('[data-view]')) {if(n.dataset.view===next)n.setAttribute('aria-current','page');else n.removeAttribute('aria-current');}
   const space=$('#workspace');$('#chat-view').hidden=next!=='chat';space.hidden=next==='chat';$('#copy-chat').hidden=!token||next!=='chat';
-  if(next==='chat'){if(!busy)renderChat();return;}
+  if(next==='chat'){
+    if(!busy)renderChat();
+    if(changed)window.scrollTo(0,chatScroll?.atEnd?document.documentElement.scrollHeight:chatScroll?.top || 0);
+    return;
+  }
   const page=el('div');space.replaceChildren(page);
-  try {if(next==='library')await library.library(page); else if(next==='notes')await renderNotes(page); else feedback(page);}
-  catch (e){page.replaceChildren(el('p',e.message,'hint'),button('重试',()=>show(next)));}
+  window.scrollTo(0,0);
+  try {if(next==='library')await library.library(page,libraryType); else if(next==='notes')await renderNotes(page); else feedback(page);}
+  catch (e){page.replaceChildren(el('p',e.message,'hint'),button('重试',()=>show(next,libraryType)));}
 }
 for(const n of document.querySelectorAll('[data-view]'))n.onclick=()=>run(()=>show(n.dataset.view));
+for(const sample of document.querySelectorAll('[data-question]')) {
+  sample.disabled=false;
+  sample.onclick=()=>askExample(sample.dataset.question);
+}
 $('#composer').onsubmit=e=>run(()=>send(e));
-$('#question').onkeydown=e=>{if(e.key==='Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing){e.preventDefault();$('#composer').requestSubmit();}};
-$('#question-image').onchange=chips;
+// Some phone browsers leave the layout viewport behind the on-screen keyboard.
+// Offset the sticky composer only by the part the visual viewport actually covers.
+function fitKeyboard() {
+  const viewport = window.visualViewport, section = $('#chat-view');
+  const typing = document.activeElement === $('#question') && innerWidth <= 760;
+  const overlap = typing && viewport?.scale === 1 ?
+    Math.max(0, document.documentElement.clientHeight - viewport.height - viewport.offsetTop) : 0;
+  section.toggleAttribute('data-keyboard', overlap > 100);
+  section.style.setProperty('--keyboard-overlap', overlap + 'px');
+}
+window.visualViewport?.addEventListener('resize', fitKeyboard);
+window.visualViewport?.addEventListener('scroll', fitKeyboard);
+$('#question').addEventListener('focus', fitKeyboard);
+$('#question').addEventListener('blur', () => requestAnimationFrame(fitKeyboard));
+$('#question').oninput=event=>{saveDraft();updateSend();if(!event.isComposing)onQuestionEdited();};
+$('#question').onkeydown=e=>{
+  const desktop=matchMedia('(hover: hover) and (pointer: fine)').matches;
+  if(e.key==='Enter' && !e.shiftKey && !e.altKey && !e.isComposing && e.keyCode!==229 &&
+      (desktop || e.ctrlKey || e.metaKey)){
+    e.preventDefault();if(!e.repeat)$('#composer').requestSubmit();
+  }
+};
+$('#question').addEventListener('paste',event=>{
+  const file=Array.from(event.clipboardData?.files || []).find(f=>['image/png','image/jpeg','image/webp'].includes(f.type));
+  if(!file) return;
+  event.preventDefault();
+  acceptImage(file);
+});
+const composer = $('#composer');
+composer.addEventListener('dragover', event => {
+  if (!event.dataTransfer.types.includes('Files')) return;
+  event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; composer.dataset.dragging = '';
+});
+composer.addEventListener('dragleave', event => {
+  if (!composer.contains(event.relatedTarget)) delete composer.dataset.dragging;
+});
+composer.addEventListener('drop', event => {
+  delete composer.dataset.dragging;
+  if (!event.dataTransfer.files.length) return;
+  event.preventDefault();
+  if (event.dataTransfer.files.length > 1) { notice('一次可以添加一张题图。'); return; }
+  if (acceptImage(event.dataTransfer.files[0])) $('#question').focus();
+});
+$('#question-image').onchange=event=>{
+  const file=event.target.files[0];
+  if (!file || !acceptImage(file)) { event.target.value=''; chips(); }
+};
+function updateReadingPosition() {
+  const page = loadValue('book.page', null);
+  $('#desk-book-position').textContent = Number.isInteger(page) && page > 0 ? '继续读第 ' + page + ' 页' : '从第 1 页读起';
+}
+updateReadingPosition();
+window.addEventListener('course-book-page', updateReadingPosition);
+for (const item of document.querySelectorAll('[data-library-type]')) item.onclick=()=>run(()=>show('library',item.dataset.libraryType));
+$('#composer-book').onclick=$('#desk-book').onclick=()=>run(()=>library.openBook());
 $('#new-chat').onclick=()=>run(()=>openChat(null));
-$('#copy-chat').onclick=()=>run(async()=>{await navigator.clipboard.writeText(location.href);notice('已复制本条对话的专属链接。');});
+$('#copy-chat').onclick=()=>run(async()=>{await navigator.clipboard.writeText(coursePageURL().href);notice('已复制本条对话的专属链接。');});
 recentList();
-await openChat(token || null);
-if(initial.has('feedback'))await show('feedback');
+bindQuickFind({
+  placeholder:'查找课程栏目或最近对话…',
+  entries:() => recents.map(chat => ({label:chat.title, group:'对话', select:() => openChat(chat.token)})),
+  changes:$('#recent-list'), onError:notice
+});
+const earlyTab=window.takeStartupTab?.();
+const opening=openChat(token || null);
+if(earlyTab) void run(()=>show(earlyTab));
+await opening;
+updateSend();
+if(!earlyTab && view==='chat' && initial.has('feedback'))await show('feedback');

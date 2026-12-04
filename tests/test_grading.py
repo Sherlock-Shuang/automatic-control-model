@@ -111,6 +111,26 @@ def assert_needs_review(report):
     assert report.review_reasons or report.warnings
 
 
+@pytest.mark.parametrize("same_copy", [True, False])
+def test_legible_mathematical_disagreement_rechecked_without_overriding_uncertain_text(
+        monkeypatch, task, png_bytes, extraction, scores, pipeline, same_copy):
+    extraction["steps"][1]["content"] = "两根均在单位圆内，所以系统不稳定。"
+    first = dict(extraction, needs_review=True, review_reasons=["结论与根的位置矛盾"])
+    second = deepcopy(extraction)
+    if not same_copy:
+        second["steps"][1]["content"] = "两根均在单位圆内，所以系统稳定。"
+    async def extract(_image, mime_type, *, verify_legibility=False):
+        return json.dumps(second if verify_legibility else first, ensure_ascii=False)
+    monkeypatch.setattr(grading, "node_a_extract_steps_async", extract)
+    scores[1].update(is_correct=False, points_awarded=0, feedback="稳定性结论有误")
+    report = grade(task, png_bytes)
+    if same_copy:
+        assert report.status == "graded" and report.total_score == 4
+    else:
+        assert_needs_review(report)
+        assert not pipeline["match"]
+
+
 def test_valid_grading_preserves_evidence_and_passes_question(task, png_bytes, pipeline):
     report = grade(task, png_bytes)
     assert report.status == "graded"

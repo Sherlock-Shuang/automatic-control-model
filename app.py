@@ -644,7 +644,9 @@ with body:
         if attached:
             answer["question_source"] = attached
         mode = "model"
-        if os.getenv("COURSE_ANSWER_MODE", "").lower() == "local":
+        if answer.get("calculated"):
+            mode = "calculated"
+        elif os.getenv("COURSE_ANSWER_MODE", "").lower() == "local":
             mode = "local"
         elif answer.get("extractive"):
             mode = "fallback"

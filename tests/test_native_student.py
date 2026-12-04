@@ -83,6 +83,28 @@ def test_publish_read_cite_and_notes(classroom, monkeypatch):
     assert client.get("/student/chats/unknown").status_code == 404
 
 
+def test_quoted_text_is_resolved_from_its_own_passage_for_chat_and_notes(classroom, monkeypatch):
+    client, _ = classroom
+    monkeypatch.setattr(student.book, "course_page_passages", lambda page: [
+        {"page": page, "excerpt": "A closed loop has feedback.", "title": "教材", "bbox": [1, 2, 50, 60]},
+        {"page": page, "excerpt": "A pole describes a mode."},
+    ])
+    monkeypatch.setattr(student.library, "answer_sources", lambda q: ([], []))
+    monkeypatch.setattr(student.book, "search_book_passages", lambda q: [])
+    route = "/student/chats/" + client.post("/student/chats").json()["token"]
+    ref = {"kind": "book", "page": 2, "passage": 0, "quote": "closed loop"}
+    assert client.post(route + "/notes", json={"source": ref}).json()["added"]
+    assert not client.post(route + "/notes", json={"source": ref}).json()["added"]
+    note, = client.get(route + "/notes").json()
+    assert note["excerpt"] == "closed loop" and note["sources"][0]["page"] == 2
+    answer = events(client.post(route + "/answer", data={"question": "解释所选的词", "reference": json.dumps(ref)}))
+    assert answer[-1]["answer"]["sources"][0]["excerpt"] == "closed loop"
+    assert client.get(route).json()["messages"][-1]["reading_source"]["quote"] == "closed loop"
+    for invalid, code in [({"passage": 1}, 409), ({"quote": "unpublished"}, 409),
+                          ({"quote": ""}, 422), ({"quote": "字" * 301}, 422)]:
+        assert client.post(route + "/notes", json={"source": {**ref, **invalid}}).status_code == code
+
+
 def test_model_tokens_vision_and_private_images(classroom, monkeypatch):
     client, _ = classroom
     monkeypatch.delenv("COURSE_ANSWER_MODE")

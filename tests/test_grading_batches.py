@@ -1,5 +1,6 @@
 import asyncio
 import csv
+import sqlite3
 from hashlib import sha256
 from io import StringIO
 from pathlib import Path
@@ -45,6 +46,22 @@ async def success(task, data, name, student_id):
                                  max_score=10, total_score=8, status="graded",
                                  overall_feedback="极点正确。", question_text=task.question_text,
                                  standard_answer=task.standard_answer, rubric=task.rubric)
+
+
+def test_legacy_batch_opens_without_fabricating_timing_or_attribution(sample):
+    _, task, batch, _, _, _ = sample
+    path = batches._path()
+    path.parent.mkdir(parents=True)
+    with sqlite3.connect(path) as db:
+        db.executescript(batches._SCHEMA)
+        db.execute("INSERT INTO batches VALUES (?,?,?,?,?,?,?)",
+                   (batch, task.task_id, "{}", "legacy", "2026-01-01", 0, 1))
+        db.execute("INSERT INTO items(batch_id,position,name,size,sha256,operation,state) "
+                   "VALUES (?,?,?,?,?,?,?)", (batch, 0, "试卷.png", 3, "a"*64, "legacy", "done"))
+    loaded = batches.get_batch(task.task_id, batch)
+    assert loaded["done"] == 1 and loaded["state"] == "completed"
+    assert loaded["first_report_at"] is None and loaded["items"][0]["disposition"] is None
+    assert batches.get_batch(task.task_id, batch) == loaded
 
 
 def test_upload_and_dispatch_are_separate_and_replayable(sample, monkeypatch):
@@ -165,11 +182,34 @@ def test_two_batches_share_a_file_across_workers_and_legacy_browser(sample, monk
         assert (await batches.run_one(second, 0))["done"] == 1
     asyncio.run(both())
     report_id = batches.get_batch("hw", first)["items"][0]["report_id"]
-    assert batches.get_batch("hw", second)["items"][0]["report_id"] == report_id and len(calls) == 1
+    history = batches.get_batch("hw", second)
+    assert history["items"][0]["report_id"] == report_id and len(calls) == 1
+    assert history["reused"] == 1 and history["items"][0]["disposition"] == "reused"
+    original = batches.get_batch("hw", first)
+    assert original["graded"] == 1
+    assert 0 < original["accepted_at"] <= original["first_report_at"] == original["last_result_at"]
     key = batches._operation("hw", manifest.files[0], first, False)
     replay = client.post("/teacher/grading/grade_homework_batch", data={"task_id":"hw"},
                          files={"files":(name,data)}, headers={"Idempotency-Key":key})
     assert replay.json()["results"][0]["report_id"] == report_id
+    review = {"reviewer": "教师", "reason": "已核对", "scores": [{"step_id": 1, "points_awarded": 9}]}
+    assert client.post("/teacher/grading/reports/"+report_id+"/review", json=review).is_success
+    redo = str(uuid4())
+    batches.create(task, redo, manifest.model_copy(update={"regrade":True}))
+    batches.upload("hw", redo, 0, name, data)
+    batches.prepare_dispatch("hw", redo, "submit", 0)
+    csv_url = "/teacher/grading/tasks/hw/grades.csv"
+    assert client.get(csv_url).headers["X-Course-Grade-Pending"] == "1"
+    monkeypatch.setattr(batches, "grade_submission", success)
+    asyncio.run(batches.run_one(redo, 0))
+    result = batches.get_batch("hw", redo)
+    assert result["regraded"] == 1 and result["items"][0]["prior_report_id"] == report_id
+    assert result["items"][0]["report_id"] != report_id
+    snapshot = client.get(csv_url)
+    assert snapshot.headers["X-Course-Grade-Pending"] == "0"
+    assert snapshot.headers["X-Course-Grade-Reports"] == "1"
+    rows = list(csv.reader(StringIO(snapshot.content.decode("utf-8-sig"))))
+    assert len(rows) == 2 and rows[1][6] == "9.0" and rows[1][8] == report_id
 
 
 def test_new_python_process_reads_staged_papers_without_web_client(sample):
