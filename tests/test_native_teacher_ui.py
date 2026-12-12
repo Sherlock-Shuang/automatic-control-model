@@ -12,7 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SITE = ROOT / "deploy" / "native"
 
 
-def test_teacher_upload_review_and_grade_export():
+@pytest.mark.parametrize("width", [1440, 390])
+def test_teacher_upload_review_and_grade_export(width):
     tasks, reports, control, batches, dispatches, errors = [], [], {}, {}, [], []
     hold_upload = {"答卷2.png": True}
     first_list = []
@@ -110,6 +111,8 @@ def test_teacher_upload_review_and_grade_export():
                     data["uploaded"] += 1
         elif route_key == "/grading/reports/report1":
             data = reports[0]
+        elif route_key == "/grading/reports/check-again":
+            data = reports[1]
         elif route_key == "/grading/reports/report1/review":
             scores = req.post_data_json["scores"]
             assert scores[0]["points_awarded"] == 4
@@ -133,7 +136,7 @@ def test_teacher_upload_review_and_grade_export():
         if not binary:
             pytest.skip("A local Chromium executable is required.")
         browser = runner.chromium.launch(executable_path=binary, headless=True)
-        context = browser.new_context()
+        context = browser.new_context(viewport={"width": width, "height": 900})
         context.route("**/*", reply)
         page = context.new_page()
         page.add_init_script("localStorage.setItem('course-teacher-last-assignment','old-class')")
@@ -145,6 +148,7 @@ def test_teacher_upload_review_and_grade_export():
         page.locator("#task-list-status").get_by_text("正在读取作业列表…").wait_for()
         assert page.locator("[data-step='prepare']").get_attribute("aria-current") == "step"
         assert page.locator("[data-step='batch-upload']").is_disabled()
+        assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
         page.locator("#question-file").set_input_files({"name":"题.png","mimeType":"image/png","buffer":picture})
         page.wait_for_function("document.querySelector('#task-title').value === '题'")
         assert first_list
@@ -217,15 +221,33 @@ def test_teacher_upload_review_and_grade_export():
         assert len(dispatches) == 2 and dispatches[-1]["generation"] == 0
         page.locator("[data-step='grade-review']").click()
         assert not page.locator("#batch-upload").is_visible() and page.locator("#grade-review").is_visible()
-        page.select_option("#report-filter","needs_review")
+        page.get_by_role("button", name="待教师复核 0").click()
         page.get_by_text("没有符合这个状态的答卷。").wait_for()
-        page.select_option("#report-filter","graded")
+        reports.append(dict(reports[0], report_id="check-again", filename="另份答卷.png", status="needs_review"))
+        page.click("#reports-refresh")
+        page.get_by_role("button", name="待教师复核 1").wait_for()
+        assert page.locator("#review-needed").inner_text() == "1"
+        assert page.get_by_role("button", name="待教师复核 1").get_attribute("aria-pressed") == "true"
+        page.get_by_role("button", name="全部答卷 2").click()
+        search_report = page.get_by_role("searchbox", name="查找答卷文件名")
+        search_report.fill("另份")
+        assert page.locator(".report-row").count() == 1 and "另份答卷" in page.locator(".report-row").inner_text()
+        search_report.fill("名册")
+        page.get_by_text("当前筛选下找不到这份答卷。").wait_for()
+        search_report.fill("")
+        page.get_by_role("button", name="AI 已评阅 1").click()
+        assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
         page.get_by_text("查看与复核").click()
         page.get_by_label("得分（满分 5）").fill("4")
         page.get_by_label("复核人").fill("测试教师")
         page.get_by_label("复核说明").fill("核对原卷后调整")
         page.get_by_text("确认复核成绩").click()
         page.get_by_text("复核结果已保存", exact=False).wait_for()
+        page.get_by_role("button", name="打开下一份待复核答卷").click()
+        page.locator("#report-detail").get_by_role("heading", name="另份答卷.png").wait_for()
+        assert not search_report.is_visible()
+        page.get_by_role("button", name="返回答卷列表").click()
+        page.get_by_role("button", name="教师已复核 1").wait_for()
         confirmations = []
         def accept_snapshot(dialog):
             confirmations.append(dialog.message)

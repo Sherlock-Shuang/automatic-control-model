@@ -24,6 +24,61 @@ def serve(route):
     return route.fulfill(path=file)
 
 
+@pytest.mark.parametrize("width", [390, 1440])
+def test_search_textbook_from_draft_and_quote_result(width):
+    with playwright.sync_playwright() as runner:
+        choices = [runner.chromium.executable_path, shutil.which("chromium"), shutil.which("google-chrome"),
+                   r"C:\Program Files\Google\Chrome\Application\chrome.exe"]
+        binary = next((p for p in choices if p and Path(p).is_file()), None)
+        if not binary:
+            pytest.skip("Requires local Chromium.")
+        browser = runner.chromium.launch(executable_path=binary)
+        page = browser.new_page(viewport={"width": width, "height": 844}, has_touch=width < 760)
+        page.set_default_timeout(8000)
+        page.route("**/*", serve)
+        page.add_init_script("""const original=window.fetch;
+          window.fetch=(url, opts) => {
+            if(!String(url).startsWith('https://fixture.vercel.run')) return original(url,opts);
+            const path=new URL(url);
+            if(path.pathname.endsWith('/book/search')){
+              if(path.searchParams.get('q')==='反馈')return new Promise(done=>{
+                window.finishOldQuery=()=>done(Response.json([]));
+              });
+              return Promise.resolve(Response.json(Array.from({length:7},(_,i)=>({
+                page:20+i,excerpt:'用稳态误差衡量系统的稳态精度。',title:'自动控制原理'
+              }))));
+            }
+            if(path.pathname.endsWith('/pages/25')){
+              const png=atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+yXGQAAAAASUVORK5CYII=');
+              return Promise.resolve(new Response(Uint8Array.from(png,c=>c.charCodeAt(0)),
+                {headers:{'Content-Type':'image/png','X-Course-Pages':'30'}}));
+            }
+            return Promise.resolve(Response.json({}));
+          };""")
+        page.goto("https://student.test/student/")
+        question = page.get_by_role("textbox", name="课程问题")
+        question.fill("这个结论对斜坡输入成立吗？")
+        page.get_by_role("button", name="搜教材", exact=True).click()
+        field = page.get_by_role("searchbox", name="在教材内搜索")
+        field.fill("反馈")
+        field.press("Enter")
+        page.wait_for_function("Boolean(window.finishOldQuery)")
+        field.fill("稳态误差")
+        field.press("Enter")
+        page.get_by_text("找到 7 个相关页").wait_for()
+        page.evaluate("window.finishOldQuery()")
+        assert page.locator(".search-hit mark").count() == 5
+        page.get_by_role("button", name="查看更多结果").click()
+        assert page.locator(".search-hit:focus strong").inner_text() == "教材 PDF 第 25 页"
+        page.locator(".search-hit:focus").press("Enter")
+        page.get_by_role("button", name="引用这段提问").click()
+        assert question.input_value() == "这个结论对斜坡输入成立吗？"
+        assert "25" in page.locator("#attachments").inner_text()
+        assert page.locator("#reader").is_visible() == (width >= 1080)
+        assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+        browser.close()
+
+
 
 def test_new_draft_survives_stream_and_failed_question_can_be_restored():
     with playwright.sync_playwright() as runner:

@@ -1,5 +1,6 @@
 import { $, api, button, download, el, loadValue, notice, refFor, response, rich, run, saveValue, sourceTitle } from './ui.js';
 import { bookSelection, passageReader } from './page-selection.js';
+import { bookSearch } from './book-search.js';
 
 export function courseLibrary(attach, save) {
   const panel = $('#reader'), body = $('#reader-body');
@@ -259,16 +260,7 @@ export function courseLibrary(attach, save) {
       try {
         if (type === '教材') {
           const data = await api('/book'); if (serial !== scope) return;
-          const form = el('form', null, 'row'), input = el('input'), hits = el('div', null, 'list');
-          input.placeholder = '在教材内搜索'; input.setAttribute('aria-label', input.placeholder);
-          const search = el('button','搜索');
-          form.append(input,search); form.onsubmit = e => { e.preventDefault(); run(async () => {
-            const q = input.value.trim(); if(!q)return;
-            const found = await api('/book/search?' + new URLSearchParams({q}));
-            hits.replaceChildren(...found.map(s => sourceRow(sourceTitle(s), s.excerpt, () => open(s))));
-            if(!found.length) hits.append(el('p','没有找到相关页。','hint'));
-          }); };
-          result.replaceChildren(form, hits);
+          result.replaceChildren(bookSearch(open));
           if (!data.pages) { result.append(el('p','教材原件尚未发布。','hint')); return; }
           result.append(sourceRow('打开《自动控制原理》', 'PDF · ' + data.pages + ' 页', openBook));
           const outline = el('div', null, 'list');

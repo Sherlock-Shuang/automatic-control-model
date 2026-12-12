@@ -48,7 +48,11 @@
   <header class="toolbar"><div class="breadcrumb"><h1 id="title">课程答疑</h1></div>
     <button id="copy-chat" class="quiet" hidden><svg aria-hidden="true"><use href="#i-link"/></svg>复制对话链接</button></header>
   <section id="chat-view" class="is-empty">
-    <div class="welcome"><img class="welcome-mark" src="/course-mark.svg" width="48" height="48" alt=""><h2>课程研读室</h2></div>
+    <div class="welcome"><h2>课程研读室</h2><p>带着问题读教材，从回答里回到书页、课件和课堂讲解。</p></div>
+    <div class="study-modes" role="group" aria-label="研读方式">
+      <button type="button" id="mode-ask" aria-pressed="true"><svg aria-hidden="true"><use href="#i-chat"/></svg>问助教</button>
+      <button type="button" id="mode-search" aria-pressed="false"><svg aria-hidden="true"><use href="#i-search"/></svg>搜教材</button>
+    </div>
     <div id="messages" aria-live="off"></div>
     <form id="composer"><div id="attachments"></div>
       <textarea id="question" maxlength="8000" aria-label="课程问题" aria-description="可粘贴题图。电脑上按 Enter 发送，Shift 加 Enter 换行。" placeholder="哪一段没读懂？也可以贴一张题图…" rows="2"></textarea>
@@ -59,17 +63,28 @@
         <button class="primary" id="send" aria-label="发送" title="发送" type="submit" disabled><svg aria-hidden="true"><use href="#i-up"/></svg></button>
       </div>
     </form>
+    <div id="home-book-search" hidden></div>
     <div class="samples" aria-label="示例问题">
       <button type="button" data-question="闭环极点为什么决定系统稳定性？" disabled><svg aria-hidden="true"><use href="#i-wave"/></svg>闭环极点与稳定性</button>
       <button type="button" data-question="什么是稳态误差？能举一个例子吗？" disabled><svg aria-hidden="true"><use href="#i-book"/></svg>举例理解稳态误差</button>
       <button type="button" data-question="老师在哪段视频讲过奈奎斯特判据？" disabled><svg aria-hidden="true"><use href="#i-audio"/></svg>找奈奎斯特判据的讲解</button>
     </div>
     <section class="reading-desk" aria-labelledby="desk-title">
-      <h3 id="desk-title">翻阅课程资料</h3>
+      <div class="desk-heading"><h3 id="desk-title">我的书桌</h3><button type="button" data-library-type="教材">资料目录 <span aria-hidden="true">→</span></button></div>
       <div class="desk-sources">
-        <button type="button" id="desk-book"><span class="desk-thumb book-thumb"><svg aria-hidden="true"><use href="#i-book"/></svg></span><span><strong>课程教材</strong><small id="desk-book-position">从第 1 页读起</small></span></button>
-        <button type="button" data-library-type="课堂字幕"><span class="desk-thumb audio-thumb"><svg aria-hidden="true"><use href="#i-audio"/></svg></span><span><strong>课堂字幕</strong><small>按时间找讲解</small></span></button>
-        <button type="button" data-library-type="教师课件"><span class="desk-thumb slides-thumb"><svg aria-hidden="true"><use href="#i-note"/></svg></span><span><strong>教师课件</strong><small>查看课堂材料</small></span></button>
+        <button type="button" id="desk-book">
+          <svg class="book-cover" viewBox="0 0 96 120" aria-hidden="true">
+            <path class="cover-back" d="M8 1h82q4 0 4 4v109q0 4-4 4H8z"/><path class="cover-paper" d="M7 109h84v6H7z"/>
+            <path class="cover-cloth" d="M6 1h83q3 0 3 3v102q0 3-3 3H6q-3 0-3 4V5q0-4 3-4z"/><path class="cover-spine" d="M12 2v107"/>
+            <g class="cover-diagram"><path d="M21 51h9m9 0h7m21 0h13M75 51v16H34V56"/><circle cx="34" cy="51" r="4.6"/><rect x="46" y="44" width="21" height="14" rx="1"/>
+            <path d="m27 49 3 2-3 2m49-4 3 2-3 2m-44 7 2-3 2 3M26 57h3"/>
+            <text x="56.5" y="54" text-anchor="middle">G(s)</text></g>
+          </svg>
+          <span class="desk-caption"><small class="desk-type">课程教材</small><strong>自动控制原理</strong><small id="desk-book-position">从第 1 页读起</small></span>
+          <span class="desk-arrow" aria-hidden="true">→</span>
+        </button>
+        <button type="button" data-library-type="课堂字幕"><span class="desk-thumb audio-thumb"><svg aria-hidden="true"><use href="#i-audio"/></svg></span><span class="desk-caption"><strong>课堂字幕</strong><small>按时间戳回看讲解</small></span><span class="desk-arrow" aria-hidden="true">→</span></button>
+        <button type="button" data-library-type="教师课件"><span class="desk-thumb slides-thumb"><svg aria-hidden="true"><use href="#i-note"/></svg></span><span class="desk-caption"><strong>教师课件</strong><small>翻阅课件与讲义</small></span><span class="desk-arrow" aria-hidden="true">→</span></button>
       </div>
     </section>
   </section>

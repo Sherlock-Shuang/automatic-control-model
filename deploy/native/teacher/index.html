@@ -2,7 +2,7 @@
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer"><title>教师工作台 · 自动控制原理</title>
 <link rel="stylesheet" href="/course-fonts/fonts.css"><link rel="stylesheet" href="/course-theme.css">
-<link rel="stylesheet" href="./teacher.css"><link rel="stylesheet" href="./library.css"><script type="module" src="./teacher.js"></script><link rel="icon" type="image/svg+xml" href="/course-mark.svg">
+<link rel="stylesheet" href="./teacher.css"><link rel="stylesheet" href="./library.css"><link rel="stylesheet" href="./evaluation.css"><script type="module" src="./teacher.js"></script><link rel="icon" type="image/svg+xml" href="/course-mark.svg">
 </head>
 <body>
 <div class="mobile-top"><button type="button" class="mobile-menu" aria-haspopup="dialog" aria-controls="course-drawer" aria-expanded="false" aria-label="打开导航"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h16M4 12h12M4 17h9"/></svg></button><strong>自动控制原理</strong><button type="button" data-shortcut="quick-find" aria-label="快速查找"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.2"/><path d="m15 15 5.5 5.5"/></svg></button></div>
@@ -28,13 +28,13 @@
 <div class="workflow" role="group" aria-label="作业评阅流程">
 <button type="button" data-step="prepare" aria-current="step"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3.5 7a1.5 1.5 0 0 1 1.5-1.5h5l2 2H19a1.5 1.5 0 0 1 1.5 1.5v9a1.5 1.5 0 0 1-1.5 1.5H5a1.5 1.5 0 0 1-1.5-1.5z"/></svg>准备作业</button>
 <button type="button" data-step="batch-upload" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 5.5h10a1.5 1.5 0 0 1 1.5 1.5v11a1.5 1.5 0 0 1-1.5 1.5H8A1.5 1.5 0 0 1 6.5 18V7A1.5 1.5 0 0 1 8 5.5zM3.5 15V6a3.5 3.5 0 0 1 3.5-3.5h8M10 10.5h6m-6 4h5"/></svg>批量批改</button>
-<button type="button" data-step="grade-review" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5h6.5M5 11.5h5M5 18h7m2-6 2.5 2.5L21 10"/></svg>复核成绩</button></div>
+<button type="button" data-step="grade-review" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5h6.5M5 11.5h5M5 18h7m2-6 2.5 2.5L21 10"/></svg>复核成绩<span id="review-needed" hidden></span></button></div>
 <article class="prepare-card"><details id="prepare" open><summary><span>作业材料</span><output id="original-count" aria-live="polite"></output><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></svg></summary>
 <fieldset id="assignment-editor" aria-label="作业原件与评分草稿">
 <p id="original-help" class="section-note">添加原题和标准答案，即可生成评分草稿。</p>
 <div class="uploads">
-<label class="upload original"><span class="file-tile"><svg class="file-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M14 2.5H6.5A1.5 1.5 0 0 0 5 4v16a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 20V7.5zM14 2.5v5h5M8.5 12h7M8.5 16h5"/></svg></span><span class="attachment-copy"><strong>作业原题</strong><span id="question-file-label" class="file-label">可拖入文件</span><small class="file-size"></small></span><span class="attachment-act" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>添加</span></span><input id="question-file" type="file" accept=".jpg,.jpeg,.png,.pdf" aria-label="作业原题" aria-describedby="original-types question-file-label"></label>
-<label class="upload original"><span class="file-tile"><svg class="file-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M14 2.5H6.5A1.5 1.5 0 0 0 5 4v16a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 20V7.5zM14 2.5v5h5m-10.5 6L11 16l4.5-5"/></svg></span><span class="attachment-copy"><strong>标准答案</strong><span id="answer-file-label" class="file-label">可拖入文件</span><small class="file-size"></small></span><span class="attachment-act" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>添加</span></span><input id="answer-file" type="file" accept=".jpg,.jpeg,.png,.pdf" aria-label="标准答案" aria-describedby="original-types answer-file-label"></label></div>
+<label class="upload original"><span class="file-tile"><svg class="file-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M14 2.5H6.5A1.5 1.5 0 0 0 5 4v16a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 20V7.5zM14 2.5v5h5M8.5 12h7M8.5 16h5"/></svg></span><span class="attachment-copy"><strong>作业原题</strong><span id="question-file-label" class="file-label">选择文件或拖到这里</span><small class="file-size"></small></span><span class="attachment-act" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>添加</span></span><input id="question-file" type="file" accept=".jpg,.jpeg,.png,.pdf" aria-label="作业原题" aria-describedby="original-types question-file-label"></label>
+<label class="upload original"><span class="file-tile"><svg class="file-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M14 2.5H6.5A1.5 1.5 0 0 0 5 4v16a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 20V7.5zM14 2.5v5h5m-10.5 6L11 16l4.5-5"/></svg></span><span class="attachment-copy"><strong>标准答案</strong><span id="answer-file-label" class="file-label">选择文件或拖到这里</span><small class="file-size"></small></span><span class="attachment-act" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>添加</span></span><input id="answer-file" type="file" accept=".jpg,.jpeg,.png,.pdf" aria-label="标准答案" aria-describedby="original-types answer-file-label"></label></div>
 <p id="original-types" class="hint">支持 PDF、JPG、PNG，单个文件最多 20&nbsp;MB。</p>
 <div class="actions preview-buttons"><button type="button" id="question-preview" hidden>预览原题首页</button><button type="button" id="answer-preview" hidden>预览答案首页</button></div>
 <dialog id="original-preview" aria-labelledby="original-preview-title"><div class="head"><h3 id="original-preview-title"></h3><button type="button" id="close-original-preview">关闭</button></div><p id="original-preview-status" role="status" class="hint"></p><img id="original-preview-page" alt="送入识别的原件首页" hidden></dialog>
@@ -60,8 +60,15 @@
 <p id="batch-outcomes" class="hint" hidden></p><p id="batch-times" class="hint" hidden></p>
 <div id="batch-actions" class="actions"></div><details id="batch-details"><summary>逐份进度</summary>
 <ol id="batch-items" class="batch-items"></ol></details></div><p id="batch-error" class="hint" role="status" hidden></p></article>
-<article id="grade-review" tabindex="-1"><div class="head"><h2>成绩与复核</h2><div class="actions"><button id="reports-refresh">刷新</button><button id="grade-csv">导出成绩表</button></div></div>
-<label id="report-filter-field" class="report-filter" hidden>评阅状态<select id="report-filter"><option value="">全部状态</option><option value="needs_review">待教师复核</option><option value="graded">AI 已评阅</option><option value="reviewed">教师已复核</option></select></label><div id="reports"></div><div id="report-detail" hidden></div></article></div></section>
+<article id="grade-review" tabindex="-1"><div class="head"><h2>成绩与复核</h2><div class="actions"><button id="reports-refresh">刷新</button><button id="grade-csv" class="primary"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-4-4 4 4 4-4M4 17v3h16v-3"/></svg>导出成绩表</button></div></div>
+<div id="report-tools" hidden>
+<div class="report-filters" role="group" aria-label="按评阅状态筛选">
+<button type="button" data-report-status="" aria-pressed="true">全部答卷 <span></span></button>
+<button type="button" data-report-status="needs_review" aria-pressed="false">待教师复核 <span></span></button>
+<button type="button" data-report-status="graded" aria-pressed="false">AI 已评阅 <span></span></button>
+<button type="button" data-report-status="reviewed" aria-pressed="false">教师已复核 <span></span></button></div>
+<div class="report-search"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.2"/><path d="m15 15 5.5 5.5"/></svg><input type="search" id="report-search" aria-label="查找答卷文件名" placeholder="查找答卷文件名" autocomplete="off"></div>
+</div><div id="reports"></div><div id="report-detail" hidden></div></article></div></section>
 
 <section id="library" aria-label="课程资料" hidden>
 <div class="library-heading"><h2>备课资料库</h2><div><button id="library-refresh" class="icon-button" type="button" title="刷新资料" aria-label="刷新资料"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M19 10a7.4 7.4 0 1 0-.6 6m.6-11v5h-5"/></svg></button><button class="primary" id="library-add"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>添加资料</button></div></div>
@@ -84,10 +91,11 @@
 <h3 id="response-count">学生反馈</h3><div id="entries"></div><h3>后续教学安排</h3><label>安排<select id="action"></select></label>
 <label>给学生的说明<textarea id="announcement" rows="2" maxlength="500"></textarea></label><button id="publish-lesson" class="primary">发布给本轮学生</button></article></section>
 
-<section id="evaluation" aria-label="问答评测" hidden><article><h2>导入学生问答</h2><label class="upload">学生端导出的评测样本<input type="file" accept=".json" id="samples"></label>
+<section id="evaluation" aria-label="问答评测" hidden><article><h2>导入学生问答</h2><p class="hint">学生可在回答下方选择“导出本题评测样本”。一次选中多份文件，就能一起核对这节课的问答。</p><label class="upload">学生端导出的评测样本<input type="file" accept=".json" id="samples" multiple></label>
+<details class="eval-batch-name"><summary>给这批样本命名</summary><label>批次名称<input id="eval-batch-name" maxlength="80" placeholder="如：第三讲 · 反馈控制"></label></details>
 <button class="primary" id="import-samples">导入本批样本</button></article>
 <article><div class="head"><h2>核对检索与回答</h2><button id="eval-refresh">刷新</button></div>
-<div class="columns"><label>评测批次<select id="eval-group"></select></label><label>回答模式<select id="eval-mode"></select></label></div><div id="metrics"></div>
+<div class="eval-filters"><label>评测批次<select id="eval-group"></select></label><label>回答模式<select id="eval-mode"></select></label><label>前三条相关性的统计口径<select id="eval-basis"><option value="hit">按题 · 至少命中一条</option><option value="precision">按片段 · 前三条相关率</option></select></label></div><div id="metrics" aria-live="polite"></div>
 <label>选择问答<select id="sample-list"></select></label><div id="sample-review"></div>
 <div class="actions"><button id="eval-summary">下载评测小结</button><button id="eval-export">导出评测明细</button></div></article></section>
 </main><script src="/course-shell.js"></script>

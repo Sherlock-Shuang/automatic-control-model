@@ -1,11 +1,52 @@
-import {el, enc, node, action, bind, changed, choices, field, read, post, form, saveBlob, notice} from './ui.js';
+import {el, enc, node, action, bind, changed, choices, field, read, post, saveBlob, notice} from './ui.js';
 
-let current;
-function metricLines(m) {
-  return ['完成问答 ' + m.completed + ' / ' + m.samples,'失败 ' + m.failed + ' 题','人工核对 ' + m.reviewed + ' 题','待核对 ' + m.pending + ' 题',
-    '前三条中至少一条相关 ' + m.hits + ' / ' + m.reviewed,'相关检索片段 ' + m.relevant_slots + ' / ' + m.slots,
-    '含无依据断言 ' + m.unsupported + ' / ' + m.substantive + ' 道实质回答','未给出实质回答 ' + m.abstained + ' 题',
-    '完整回答平均用时 ' + (m.mean_complete_ms == null ? '暂无' : (m.mean_complete_ms / 1000).toFixed(2) + ' 秒')];
+let current, requestId = 0;
+
+function percent(count, total) {
+  return total > 0 ? new Intl.NumberFormat('zh-CN', {style:'percent', maximumFractionDigits:1}).format(count / total) : null;
+}
+
+function indicators(m) {
+  const bySlot = el('eval-basis').value === 'precision';
+  return [
+    {name:'前三条检索相关性', value:bySlot ? percent(m.relevant_slots, m.slots) : percent(m.hits, m.reviewed), target:'≥ 90%', empty:'待核对',
+      detail:bySlot ? `按片段计，${m.slots ?? 0} 个检索位置中有 ${m.relevant_slots ?? 0} 条相关出处，每题计三个位置。`
+        : `按题计，${m.reviewed ?? 0} 道已核对问题中有 ${m.hits ?? 0} 道至少命中一条相关出处。`},
+    {name:'完整回答平均用时', value:m.mean_complete_ms == null ? null : (m.mean_complete_ms / 1000).toFixed(2) + ' 秒', target:'≤ 3 秒', empty:'待采样',
+      detail:`按 ${m.completed ?? 0} 道已完成问答的记录计时，另有 ${m.failed ?? 0} 道未完成。网页样本从服务端开始答题计到回答生成完毕。`},
+    {name:'含无依据断言的回答', value:percent(m.unsupported, m.substantive), target:'≤ 5%', empty:'待核对',
+      detail:`人工核对的 ${m.substantive ?? 0} 道实质回答中有 ${m.unsupported ?? 0} 道含无依据断言。另有 ${m.abstained ?? 0} 道未给出实质回答。`}
+  ];
+}
+
+function sampleCounts(m) {
+  return `共 ${m.samples ?? 0} 道问答，已核对 ${m.reviewed ?? 0} 道，还有 ${m.pending ?? 0} 道待核对。`;
+}
+
+function alternateBasis(m) {
+  if (el('eval-basis').value === 'precision') {
+    const hits = percent(m.hits, m.reviewed);
+    return hits === null ? '按题计的命中率，待核对。' : `按题计的命中率为 ${hits}（${m.hits} / ${m.reviewed} 道）。`;
+  }
+  const result = percent(m.relevant_slots, m.slots);
+  return result === null ? '按片段计的前三条相关率，待核对。' :
+    `按片段计的前三条相关率为 ${result}（${m.relevant_slots} / ${m.slots} 个位置，每题计三个位置）。`;
+}
+
+function renderMetrics(m) {
+  const grid = node('div', null, 'eval-grid');
+  for (const item of indicators(m)) {
+    const card = node('div', null, 'eval-indicator');
+    card.append(node('h3', item.name), node('strong', item.value ?? item.empty, item.value == null ? 'eval-empty' : 'eval-value'),
+      node('span', '立项目标 ' + item.target), node('p', item.detail));
+    grid.append(card);
+  }
+  el('metrics').replaceChildren(node('p', sampleCounts(m), 'eval-counts'), grid, node('p', alternateBasis(m), 'hint'));
+}
+
+function nextPending(rows, id) {
+  const index = rows.findIndex(row => row.id === id);
+  return [...rows.slice(index + 1), ...rows.slice(0, index)].find(row => row.status === 'ok' && !row.review);
 }
 function sourceText(s) {
   const location = s.time_range || s.location || (s.page ? '教材第 ' + s.page + ' 页' : s.unit ? '第 ' + s.unit + ' 页或段' : s.chapter || '');
@@ -15,7 +56,13 @@ function sampleReview() {
   const row = current?.rows.find(s => s.id === el('sample-list').value), box = el('sample-review');
   box.replaceChildren();
   if (!row) { box.append(node('p','当前筛选下没有问答样本。','hint')); return; }
-  box.append(node('h3',row.question),node('p',row.answer || '本次问答未完成。','pre'));
+  const heading = node('div',null,'eval-review-heading');
+  heading.append(node('h3',row.question));
+  const next = nextPending(current.rows, row.id);
+  if (next) heading.append(action('下一条待核对', () => {
+    el('sample-list').value = next.id; sampleReview(); el('sample-list').focus();
+  }));
+  box.append(heading,node('p',row.answer || '本次问答未完成。','pre'));
   if (row.status !== 'ok') return;
   if (row.answer_sources.length) {
     const cited = node('details'); cited.append(node('summary','查看本次回答提供的依据'));
@@ -32,37 +79,82 @@ function sampleReview() {
   const judgement = node('select'); choices(judgement,[['','请选择'],...Object.entries(current.judgements)],row.review?.judgement);
   box.append(field('回答是否有据',judgement), action('保存本题评价',async () => {
     if (!judgement.value || selects.some(s => !s.value)) throw new Error('请核对每条片段的相关性并评价回答。');
+    const atSave = requestId;
     await read('/evaluations/' + enc(row.id) + '/review',post({revision:row.revision,relevance:selects.map(s => s.value === 'yes'),judgement:judgement.value}));
-    await loadEvaluations(undefined,row.id); notice('本题评价已保存。');
+    if (atSave === requestId) await loadEvaluations(undefined, el('sample-list').value);
+    notice('本题评价已保存。');
   }));
 }
 export async function loadEvaluations(preferred, sample) {
+  const request = ++requestId;
   const group = preferred ?? el('eval-group').value, mode = el('eval-mode').value || 'model';
+  const selected = sample ?? el('sample-list').value;
   const params = new URLSearchParams({mode}); if (group) params.set('group',group);
-  const result = await read('/evaluations?' + params);
+  current = null;
+  el('eval-summary').disabled = el('eval-export').disabled = true;
+  el('metrics').replaceChildren(node('p','正在读取评测记录…','hint'));
+  el('sample-list').replaceChildren(); el('sample-review').replaceChildren();
+  let result;
+  try { result = await read('/evaluations?' + params); }
+  catch (error) {
+    if (request !== requestId) return;
+    el('metrics').replaceChildren(node('p','评测记录读取失败，可点“刷新”重试。','hint'));
+    throw error;
+  }
+  if (request !== requestId) return;
   current = result;
   choices(el('eval-group'),[['','全部批次'],...Object.entries(result.groups)],group);
   choices(el('eval-mode'),Object.entries(result.modes),mode);
-  const metrics = node('div',null,'metric-list');
-  metricLines(result.metrics).forEach(line => metrics.append(node('span',line)));
-  el('metrics').replaceChildren(metrics);
-  choices(el('sample-list'),result.rows.map(r => [r.id,(r.review ? '已核对' : r.status === 'ok' ? '待核对' : '未完成') + ' · ' + r.question.slice(0,80)]),sample);
+  renderMetrics(result.metrics);
+  const firstPending = result.rows.find(row => row.status === 'ok' && !row.review);
+  const active = result.rows.some(row => row.id === selected) ? selected : firstPending?.id;
+  choices(el('sample-list'),result.rows.map(r => [r.id,(r.review ? '已核对' : r.status === 'ok' ? '待核对' : '未完成') + ' · ' + r.question.slice(0,80)]),active);
+  el('eval-summary').disabled = el('eval-export').disabled = !result.rows.length;
   sampleReview();
 }
+async function sampleBatch(files, title) {
+  if (!files.length) throw new Error('请选择学生端导出的评测文件。');
+  const limit = 8 * 1024 ** 2;
+  if (files.reduce((total, f) => total + f.size, 0) > limit) throw new Error('每批最多 8 MB，请分批导入。');
+  const samples = [];
+  for (const file of files) {
+    let data;
+    try { data = JSON.parse((await file.text()).replace(/^\uFEFF/, '')); }
+    catch { throw new Error('无法读取文件：' + file.name); }
+    if (data?.schema !== 'course.qa-evaluation.v1' || !Array.isArray(data.samples) || !data.samples.length)
+      throw new Error('请使用学生端导出的评测文件：' + file.name);
+    if (samples.length + data.samples.length > 500) throw new Error('每批最多 500 道问答，请分批导入。');
+    samples.push(...data.samples);
+  }
+  const stamp = new Date().toLocaleString('sv-SE').slice(0, 16).replace(':', '时') + '分';
+  const name = title.trim() || `课堂问答 ${stamp}（${samples.length} 题）`;
+  const form = new FormData();
+  const blob = new Blob([JSON.stringify({schema:'course.qa-evaluation.v1', samples})], {type:'application/json'});
+  if (blob.size > limit) throw new Error('每批最多 8 MB，请分批导入。');
+  form.append('file', blob, name.replace(/[\\/]/g, '-') + '.json');
+  return form;
+}
+
 export function bindEvaluations() {
+  changed('eval-basis', () => { if (current) renderMetrics(current.metrics); });
   changed('sample-list',sampleReview); changed('eval-group',() => loadEvaluations()); changed('eval-mode',() => loadEvaluations());
   bind('eval-refresh',() => loadEvaluations());
   bind('import-samples',async () => {
-    const result = await read('/evaluations',{method:'POST',body:form(el('samples'))});
-    el('samples').value = ''; await loadEvaluations(result.group); notice('样本已导入，可按回答模式核对。');
+    const body = await sampleBatch([...el('samples').files], el('eval-batch-name').value);
+    const result = await read('/evaluations',{method:'POST',body});
+    el('samples').value = ''; el('eval-batch-name').value = '';
+    await loadEvaluations(result.group); notice('本批样本已导入，可按回答模式核对。');
   });
   bind('eval-export',() => {
     if (!current) throw new Error('请先加载评测记录。');
-    saveBlob(new Blob([JSON.stringify({group:el('eval-group').value || null,mode:el('eval-mode').value, metrics:current.metrics, rows:current.rows},null,2)],{type:'application/json'}),'问答评测明细.json');
+    saveBlob(new Blob([JSON.stringify({group:el('eval-group').value || null,mode:el('eval-mode').value, retrieval_basis:el('eval-basis').value, metrics:current.metrics, rows:current.rows},null,2)],{type:'application/json'}),'问答评测明细.json');
   });
   bind('eval-summary',() => {
     if (!current) throw new Error('请先加载评测记录。');
-    const summary = ['# 课堂问答评测','',el('eval-group').selectedOptions[0]?.text + ' · ' + el('eval-mode').selectedOptions[0]?.text,'',...metricLines(current.metrics).map(s => '- ' + s)];
+    const m = current.metrics;
+    const summary = ['# 课堂问答评测','',el('eval-group').selectedOptions[0]?.text + ' · ' + el('eval-mode').selectedOptions[0]?.text,'',sampleCounts(m),'',
+      '| 项目 | 本批结果 | 立项目标 | 统计口径 |','| --- | --- | --- | --- |',
+      ...indicators(m).map(i => `| ${i.name} | ${i.value ?? i.empty} | ${i.target} | ${i.detail} |`),'',alternateBasis(m)];
     saveBlob(new Blob([summary.join('\n')],{type:'text/markdown;charset=utf-8'}),'课堂问答评测.md');
   });
 }

@@ -2,6 +2,7 @@ import { coursePageURL, prepareQuestionConnection } from '/course-client.js';
 import { bindQuickFind } from '/quick-find.js';
 import { $, api, button, download, el, loadValue, notice, response, rich, run, saveValue, sourceTitle, streamRenderer } from './ui.js';
 import { courseLibrary } from './library.js';
+import { bookSearch } from './book-search.js';
 
 const titles = {chat:'课程答疑',library:'课程资料',notes:'学习笔记',feedback:'课堂反馈'};
 const initial = new URLSearchParams(location.search);
@@ -41,7 +42,7 @@ function onQuestionEdited() {
   if (attemptedWarmup || warmupTimer) return;
   warmupTimer = setTimeout(() => {
     warmupTimer = undefined;
-    if (busy || document.hidden || view !== 'chat' ||
+    if (busy || document.hidden || view !== 'chat' || $('#chat-view').dataset.studyMode === 'search' ||
         ($('#question').value.trim().length < 3 && !$('#question-image').files.length)) return;
     attemptedWarmup = true;
     prepareQuestionConnection();
@@ -100,6 +101,7 @@ async function openChat(next) {
   if (busy) { notice('等这次回答完成后再切换对话。'); return; }
   if (pendingChat) { notice('正在创建对话，请稍后再切换。'); return; }
   if ($('#reader').open) library.close();
+  setStudyMode('ask');
   chatScroll=null;
   const field = $('#question');
   if (epoch) $('#question-image').value='';
@@ -159,8 +161,21 @@ async function saveNote(data) {
 }
 const library = courseLibrary((ref,label,file)=>{
   if (file) { const files=new DataTransfer();files.items.add(file);$('#question-image').files=files.files; }
+  setStudyMode('ask');
   attached={ref,label};show('chat');chips();$('#question').focus();
 },saveNote);
+const homeSearch = $('#home-book-search');
+homeSearch.append(bookSearch(source => library.open(source)));
+function setStudyMode(mode, focus = false) {
+  const search = mode === 'search';
+  $('#chat-view').dataset.studyMode = mode;
+  $('#mode-ask').setAttribute('aria-pressed', String(!search));
+  $('#mode-search').setAttribute('aria-pressed', String(search));
+  homeSearch.hidden = !search;
+  if (focus) (search ? homeSearch.querySelector('input') : $('#question')).focus();
+}
+$('#mode-ask').onclick = () => setStudyMode('ask', true);
+$('#mode-search').onclick = () => setStudyMode('search', true);
 function askExample(q) {
   const field = $('#question');
   const previousSample = [...document.querySelectorAll('[data-question]')].some(item=>item.dataset.question===field.value);

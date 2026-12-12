@@ -11,6 +11,7 @@ let tasks = [], selected = '', draftId = '', activeReport = '';
 let draftVersion = 0, dirtyDraft = false, listRequest = 0, suggestedTitle = '';
 let confirmDraftTotal = false;
 let reportsForTask = [], criteriaForTask = [];
+let reportStatus = '', reportRequest = 0;
 const root = (id = selected) => api + '/tasks/' + enc(id);
 const reportRoot = id => api + '/reports/' + enc(id);
 const taskTitle = () => tasks.find(t => t.task_id === selected)?.title || '作业';
@@ -35,7 +36,7 @@ function showOriginal(kind) {
   const saved = selected && tasks.find(task => task.task_id === selected)?.originals?.[kind];
   const name = file?.name || saved;
   el(kind + '-preview').hidden = !file;
-  el(kind + '-file-label').textContent = name || '可拖入文件';
+  el(kind + '-file-label').textContent = name || '选择文件或拖到这里';
   const size = attachment.querySelector('.file-size');
   if (!file) size.textContent = '';
   else if (file.size < 1024) size.textContent = file.size + ' B';
@@ -151,7 +152,7 @@ function resetDraft() {
   for (const id of ['task-title','question','answer']) el(id).value = '';
   el('assignment-files').replaceChildren(); el('rubric-note').textContent = '';
   el('draft').hidden = true; el('prepare').open = true;
-  el('grading-area').hidden = true; el('report-detail').hidden = true;
+  el('grading-area').hidden = true; el('report-detail').hidden = true; el('review-needed').hidden = true;
   el('report-detail').replaceChildren();
   markWorkflow('prepare'); showRubric();
 }
@@ -163,7 +164,7 @@ async function loadTask(id) {
   listStatus('正在打开作业…');
   selected = id; activeReport = ''; resetBatches(id);
   el('reports').replaceChildren(); el('report-detail').hidden = true;
-  el('report-filter').value = ''; el('report-filter-field').hidden = true;
+  reportStatus = ''; el('report-search').value = ''; el('report-tools').hidden = true; el('review-needed').hidden = true;
   reportsForTask = []; criteriaForTask = [];
   el('assignment-files').replaceChildren();
   el('grading-area').hidden = true; markWorkflow('prepare'); localStorage.setItem(lastTask,id);
@@ -197,19 +198,15 @@ export async function loadGrading(preferred) {
   if (uploadingBatch()) return;
   const request = ++listRequest, version = draftVersion;
   const old = preferred ?? (selected || localStorage.getItem(lastTask));
-  const help = el('original-help');
-  help.textContent = '正在检查教师试用会话…';
   listStatus('正在读取作业列表…');
   let response;
   try { response = await read(api + '/tasks'); }
   catch (error) {
     if (request !== listRequest) return;
-    help.textContent = error.message.includes('试用链接') ? error.message : '暂时无法连接教师服务。可刷新作业列表重试。';
     listStatus('列表暂时没有加载，可以点“刷新”重试。');
     throw error;
   }
   if (request !== listRequest) return;
-  help.textContent = '添加原题和标准答案，即可生成评分草稿。';
   listStatus('');
   tasks = response.tasks;
   if (version !== draftVersion || (preferred === undefined && dirtyDraft) || uploadingBatch()) {
@@ -301,26 +298,44 @@ async function persistDraft(version) {
 async function loadReports() {
   const task = selected;
   if (!task) return;
+  const request = ++reportRequest;
   const [data, summary] = await Promise.all([read(api + '/reports'),read(root(task) + '/teaching-summary')]);
-  if (task !== selected) return;
+  if (task !== selected || request !== reportRequest) return;
   reportsForTask = data.reports.filter(r => r.task_id === task);
   criteriaForTask = summary.criteria || [];
   showReports();
 }
 function showReports() {
   const box = el('reports'); box.replaceChildren();
-  el('report-filter-field').hidden = !reportsForTask.length;
-  const status = el('report-filter').value;
-  const reports = reportsForTask.filter(report => !status || report.status === status);
-  if (!reports.length) {
-    box.append(node('p',reportsForTask.length ? '没有符合这个状态的答卷。' : '批改完成后，可以在这里逐份核对成绩。','hint'));
-    return;
+  el('report-tools').hidden = !reportsForTask.length;
+  const counts = new Map();
+  for (const report of reportsForTask) counts.set(report.status, (counts.get(report.status) || 0) + 1);
+  const pending = counts.get('needs_review') || 0;
+  const badge = el('review-needed');
+  badge.hidden = !pending; badge.textContent = String(pending);
+  badge.setAttribute('aria-label', pending + ' 份待教师复核');
+  for (const button of document.querySelectorAll('[data-report-status]')) {
+    const status = button.dataset.reportStatus;
+    button.setAttribute('aria-pressed', String(status === reportStatus));
+    button.querySelector('span').textContent = String(status ? counts.get(status) || 0 : reportsForTask.length);
   }
-  const list = node('div');
+  const term = el('report-search').value.trim().toLocaleLowerCase();
+  const reports = reportsForTask.filter(report => (!reportStatus || report.status === reportStatus)
+    && (!term || (report.filename || '答卷').toLocaleLowerCase().includes(term)));
+  if (!reports.length) {
+    const message = term ? '当前筛选下找不到这份答卷。' : reportsForTask.length
+      ? '没有符合这个状态的答卷。' : '批改完成后，可以在这里逐份核对成绩。';
+    box.append(node('p',message,'report-empty'));
+  }
+  const list = node('div',null,'report-list');
   for (const r of reports) {
     const row = node('div', null,'row report-row');
-    row.append(node('span',r.filename || '答卷'), node('span',gradeStatus[r.status] + ' · ' + scoreText(r),'hint'),
-      action('查看与复核',() => openReport(r.report_id)));
+    const status = node('span',gradeStatus[r.status] || '处理中','report-state');
+    status.dataset.status = r.status;
+    const open = action('查看与复核',() => openReport(r.report_id));
+    open.setAttribute('aria-label','查看与复核 ' + (r.filename || '答卷'));
+    open.dataset.reportId = r.report_id;
+    row.append(node('strong',r.filename || '答卷'), status, node('span',scoreText(r),'report-score'), open);
     list.append(row);
   }
   box.append(list);
@@ -337,7 +352,14 @@ async function openReport(id) {
   if (activeReport !== id || selected !== data.task_id) return;
   const box = el('report-detail'); box.replaceChildren(); box.hidden = false;
   markWorkflow('grade-review');
-  box.append(node('h3',data.filename || '评阅记录'),node('p',gradeStatus[data.status] + ' · ' + scoreText(data)));
+  const back = action('返回答卷列表', () => {
+    activeReport = ''; box.hidden = true;
+    const open = [...document.querySelectorAll('[data-report-id]')].find(button => button.dataset.reportId === id);
+    const target = el('report-tools').hidden ? el('reports-refresh') : document.querySelector('[data-report-status][aria-pressed=true]');
+    (open || target).focus();
+  });
+  back.className = 'report-back';
+  box.append(back,node('h3',data.filename || '评阅记录'),node('p',gradeStatus[data.status] + ' · ' + scoreText(data)));
   if (opening) { box.tabIndex = -1; box.focus({preventScroll:true}); box.scrollIntoView({block:'start'}); }
   if (data.source_available) box.append(action('下载答卷原件',() => download(reportRoot(id) + '/source',data.filename || '答卷')));
   box.append(action('导出完整评阅报告',() => download(reportRoot(id),(data.filename || '答卷') + '_评阅报告.json')));
@@ -396,7 +418,7 @@ async function openReport(id) {
   const options = node('datalist'); options.id = 'common-review-reasons';
   for (const label of ['已对照原卷和评分细则复核','根据原卷更正识别结果','按评分细则调整给分']) options.append(new Option(label,label));
   reason.setAttribute('list',options.id); box.append(options);
-  box.append(field('复核人',reviewer),field('复核说明',reason),action('确认复核成绩', async () => {
+  const save = action('确认复核成绩', async () => {
     if (!reviewer.value.trim() || !reason.value.trim()) throw new Error('请填写复核人和复核说明。');
     const scores = values.map(({r,points,feedback}) => {
       if (!points.value.trim() || !points.validity.valid) throw new Error('请确认每个评分项的得分及范围。');
@@ -404,8 +426,17 @@ async function openReport(id) {
     });
     await read(reportRoot(id) + '/review',post({reviewer:reviewer.value,reason:reason.value,scores}));
     localStorage.setItem('course-reviewer',reviewer.value);
-    await loadReports(); await openReport(id); notice('复核结果已保存，成绩表已更新。');
-  }));
+    if (activeReport !== id || selected !== data.task_id) return;
+    await loadReports();
+    if (activeReport !== id || selected !== data.task_id) return;
+    await openReport(id); notice('复核结果已保存，成绩表已更新。');
+  });
+  save.className = 'primary';
+  const actions = node('div',null,'actions');
+  actions.append(save);
+  const next = reportsForTask.find(item => item.report_id !== id && item.status === 'needs_review');
+  if (data.status === 'reviewed' && next) actions.append(action('打开下一份待复核答卷',() => openReport(next.report_id)));
+  box.append(field('复核人',reviewer),field('复核说明',reason),actions);
 }
 export function bindGrading() {
   bindOriginalPreview();
@@ -428,9 +459,13 @@ export function bindGrading() {
     });
   }
   el('rubric').addEventListener('input',updateRubricTotal);
-  changed('report-filter',() => {
+  function filterReports() {
     activeReport = ''; el('report-detail').hidden = true; showReports();
-  });
+  }
+  for (const button of document.querySelectorAll('[data-report-status]')) {
+    button.addEventListener('click',() => { reportStatus = button.dataset.reportStatus; filterReports(); });
+  }
+  el('report-search').addEventListener('input',filterReports);
   el('assignment-editor').addEventListener('input', () => { dirtyDraft = true; });
   for (const kind of ['question','answer']) {
     const input = el(kind + '-file');
