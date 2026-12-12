@@ -145,6 +145,7 @@ def test_plan_attempt_undo_and_check_sources(shipped_map,width,tmp_path):
         press(p,"课堂 02:01–02:10")
         p.locator(".cue-list").wait_for()
         assert "峰值时间" in p.locator("#reader .cue").first.inner_text()
+        check(p,"map-with-reader")
         press(p,"关闭阅读面板")
         press(p,"反馈这个难点")
         p.get_by_label("课堂码",exact=True).fill("DEMO")

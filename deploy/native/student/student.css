@@ -333,7 +333,7 @@ main:has(#workspace:not([hidden])) {
   --study-width: min(844px, calc(100% - 80px));
   padding-top: clamp(38px, 7vh, 80px);
 }
-main:has(#workspace:not([hidden])) :is(.toolbar, #workspace) {
+main:has(#workspace:not([hidden])) :where(.toolbar, #workspace) {
   width: var(--study-width); margin-inline: auto;
 }
 main:has(#workspace:not([hidden])) .toolbar {
