@@ -9,7 +9,7 @@
 <div class="mobile-top"><button type="button" class="mobile-menu" aria-haspopup="dialog" aria-controls="course-drawer" aria-expanded="false" aria-label="打开导航"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h16M4 12h12M4 17h9"/></svg></button><strong>自动控制原理</strong><button type="button" data-shortcut="quick-find" aria-label="快速查找"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.2"/><path d="m15 15 5.5 5.5"/></svg></button></div>
 <dialog id="course-drawer" aria-label="课程导航"></dialog>
 <aside id="course-rail" class="course-sidebar" aria-label="课程侧栏">
-<div class="course-brand"><strong>自动控制原理</strong><button type="button" class="shell-toggle" aria-controls="course-rail" aria-expanded="true" aria-label="收起侧栏" title="收起侧栏"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M9 5v14"/></svg></button></div>
+<div class="course-brand"><div class="wordmark"><strong>自动控制原理</strong><span lang="en" aria-hidden="true">Control Theory</span></div><button type="button" class="shell-toggle" aria-controls="course-rail" aria-expanded="true" aria-label="收起侧栏" title="收起侧栏"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M9 5v14"/></svg></button></div>
 <button type="button" id="quick-find" class="rail-action" aria-label="快速查找" title="快速查找"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.2"/><path d="m15 15 5.5 5.5"/></svg><span>快速查找</span><kbd aria-hidden="true">Ctrl K</kbd></button>
 <nav aria-label="教师工作台">
 <button type="button" data-tab="grading" aria-current="page"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7M8 8h4m-4 5h2m4.5-1 5.8-5.9a1.6 1.6 0 0 0-2.3-2.2l-5.8 5.8-.8 3.2z"/></svg><span>作业评阅</span></button>
@@ -17,7 +17,7 @@
 <button type="button" data-tab="feedback"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20.5 13.7a3.2 3.2 0 0 1-3.2 3.3h-7.2L5 20.5V17a3 3 0 0 1-2-3V7a3 3 0 0 1 3-3h11.5a3 3 0 0 1 3 3zM7 8.5h9m-9 4h5"/></svg><span>课堂反馈</span></button>
 <button type="button" data-tab="pilot"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 3h8m-6 0v6L4 18a2 2 0 0 0 2 3h12a2 2 0 0 0 2-3l-6-9V3M7 14h10"/></svg><span>课堂试点</span></button>
 <button type="button" data-tab="evaluation"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4v15.7h16M8 15v-4m4.5 4V6.5M17 15V9"/></svg><span>问答评测</span></button></nav>
-<div class="rail-foot"><span class="role-monogram" aria-hidden="true">教</span><span>教师工作台</span></div></aside>
+<div class="rail-foot"><span class="role-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 16V5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v11M2 16h20m-10 0v4m-3 0h6M8 12l3-3 2 2 3-3"/></svg></span><span>教师工作台</span></div></aside>
 <main><header><h1 id="page-title">作业评阅</h1></header>
 <p id="status" role="status" aria-live="polite" hidden></p>
 <section id="pilot" aria-label="课堂试点" hidden></section>
@@ -29,28 +29,83 @@
 <button id="reload-tasks" class="icon-button" aria-label="刷新作业列表" title="刷新作业列表"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M19.5 10A7.6 7.6 0 1 0 19 16m.5-11V10H15"/></svg></button>
 <p id="task-search-note" class="hint" role="status" hidden></p><p id="task-list-status" class="hint" role="status" hidden></p></div>
 <div class="workflow" role="group" aria-label="作业评阅流程">
-<button type="button" data-step="prepare" aria-current="step"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3.5 7a1.5 1.5 0 0 1 1.5-1.5h5l2 2H19a1.5 1.5 0 0 1 1.5 1.5v9a1.5 1.5 0 0 1-1.5 1.5H5a1.5 1.5 0 0 1-1.5-1.5z"/></svg>准备作业</button>
-<button type="button" data-step="batch-upload" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 5.5h10a1.5 1.5 0 0 1 1.5 1.5v11a1.5 1.5 0 0 1-1.5 1.5H8A1.5 1.5 0 0 1 6.5 18V7A1.5 1.5 0 0 1 8 5.5zM3.5 15V6a3.5 3.5 0 0 1 3.5-3.5h8M10 10.5h6m-6 4h5"/></svg>批量批改</button>
-<button type="button" data-step="grade-review" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5h6.5M5 11.5h5M5 18h7m2-6 2.5 2.5L21 10"/></svg>复核成绩<span id="review-needed" hidden></span></button></div>
+<button type="button" data-step="prepare" aria-current="step"><span class="stage-number" aria-hidden="true">1</span>准备作业</button>
+<button type="button" data-step="batch-upload" disabled><span class="stage-number" aria-hidden="true">2</span>批量批改</button>
+<button type="button" data-step="grade-review" disabled><span class="stage-number" aria-hidden="true">3</span>复核成绩<span id="review-needed" hidden></span></button></div>
 <article class="prepare-card"><details id="prepare" open><summary><span>作业材料</span><output id="original-count" aria-live="polite"></output><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></svg></summary>
 <fieldset id="assignment-editor" aria-label="作业原件与评分草稿">
-<p id="original-help" class="section-note">添加原题和标准答案，即可生成评分草稿。</p>
+<p id="original-help" class="section-note">确认原题和答案后，再批量上传学生答卷。</p>
 <div class="uploads">
-<label class="upload original"><span class="file-tile"><svg class="file-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M14 2.5H6.5A1.5 1.5 0 0 0 5 4v16a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 20V7.5zM14 2.5v5h5M8.5 12h7M8.5 16h5"/></svg></span><span class="attachment-copy"><strong>作业原题</strong><span id="question-file-label" class="file-label">选择文件或拖到这里</span><small class="file-size"></small></span><span class="attachment-act" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>添加</span></span><input id="question-file" type="file" accept=".jpg,.jpeg,.png,.pdf" aria-label="作业原题" aria-describedby="original-types question-file-label"></label>
-<label class="upload original"><span class="file-tile"><svg class="file-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M14 2.5H6.5A1.5 1.5 0 0 0 5 4v16a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 20V7.5zM14 2.5v5h5m-10.5 6L11 16l4.5-5"/></svg></span><span class="attachment-copy"><strong>标准答案</strong><span id="answer-file-label" class="file-label">选择文件或拖到这里</span><small class="file-size"></small></span><span class="attachment-act" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>添加</span></span><input id="answer-file" type="file" accept=".jpg,.jpeg,.png,.pdf" aria-label="标准答案" aria-describedby="original-types answer-file-label"></label></div>
-<p id="original-types" class="hint">支持 PDF、JPG、PNG，单个文件最多 20&nbsp;MB。</p>
+<label class="upload original"><span class="file-tile" aria-hidden="true">
+  <svg class="file-icon" viewBox="0 0 118 98">
+    <defs>
+      <linearGradient id="exercise-cover" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#c6d5ff"/><stop offset="1" stop-color="#5d7dec"/></linearGradient>
+      <linearGradient id="exercise-page" x1="0" y1="0" x2=".4" y2="1"><stop stop-color="white"/><stop offset=".84" stop-color="white"/><stop offset="1" stop-color="#c6d5ff" stop-opacity=".56"/></linearGradient>
+    </defs>
+    <g transform="translate(14,4) rotate(-11,50,48)">
+      <rect x="13" y="9" width="58" height="74" rx="7" fill="#3b56ce"/>
+      <rect x="13" y="6" width="58" height="74" rx="7" fill="url(#exercise-cover)"/>
+      <path d="M20 20h19m-19 6h30" stroke="white" stroke-width="2" opacity=".65"/>
+    </g>
+    <g transform="rotate(8,65,44)">
+      <path d="M40 10h39l13 13v54a6 6 0 0 1-6 6H40a6 6 0 0 1-6-6V16a6 6 0 0 1 6-6" fill="#3b56ce" opacity=".2"/>
+      <path d="M40 8h39l13 13v54a6 6 0 0 1-6 6H40a6 6 0 0 1-6-6V14a6 6 0 0 1 6-6" fill="url(#exercise-page)" stroke="#c6d5ff"/>
+      <path d="M79 8v9a4 4 0 0 0 4 4h9" fill="#c6d5ff"/>
+      <path d="M44 21h18" stroke="#3b56ce" stroke-width="3"/>
+      <path d="M44 29h34m-34 6h27" stroke="#5d7dec" stroke-opacity=".46" stroke-width="2.2"/>
+      <path d="M45 44v22h36M46 54h34" stroke="#bcccf5" stroke-width="1.2"/>
+      <path d="M45 65c5 0 6-19 11-19 6 0 6 14 12 14 6 0 6-9 13-9" stroke="#4b65e0" stroke-width="2"/>
+      <circle cx="56" cy="46" r="2.7" fill="#4b65e0"/>
+    </g>
+  </svg>
+</span><span class="attachment-copy"><strong>作业原题</strong><span id="question-file-label" class="file-label">选择文件或拖到这里</span><small class="file-size"></small></span><span class="attachment-act" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>添加</span></span><input id="question-file" type="file" accept=".jpg,.jpeg,.png,.pdf" aria-label="作业原题" aria-describedby="original-types question-file-label"></label>
+<label class="upload original"><span class="file-tile" aria-hidden="true">
+  <svg class="file-icon" viewBox="0 0 118 98">
+    <defs>
+      <linearGradient id="solution-cover" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#bdeee8"/><stop offset="1" stop-color="#33b7b1"/></linearGradient>
+      <linearGradient id="solution-page" x1="0" y1="0" x2=".4" y2="1"><stop stop-color="white"/><stop offset=".84" stop-color="white"/><stop offset="1" stop-color="#bdeee8" stop-opacity=".56"/></linearGradient>
+    </defs>
+    <g transform="translate(14,4) rotate(-11,50,48)">
+      <rect x="13" y="9" width="58" height="74" rx="7" fill="#168a86"/>
+      <rect x="13" y="6" width="58" height="74" rx="7" fill="url(#solution-cover)"/>
+      <path d="M20 20h19m-19 6h30" stroke="white" stroke-width="2" opacity=".65"/>
+    </g>
+    <g transform="rotate(8,65,44)">
+      <path d="M40 10h39l13 13v54a6 6 0 0 1-6 6H40a6 6 0 0 1-6-6V16a6 6 0 0 1 6-6" fill="#168a86" opacity=".2"/>
+      <path d="M40 8h39l13 13v54a6 6 0 0 1-6 6H40a6 6 0 0 1-6-6V14a6 6 0 0 1 6-6" fill="url(#solution-page)" stroke="#bdeee8"/>
+      <path d="M79 8v9a4 4 0 0 0 4 4h9" fill="#bdeee8"/>
+      <path d="M44 21h18" stroke="#168a86" stroke-width="3"/>
+      <path d="M44 29h34m-34 6h27" stroke="#33b7b1" stroke-opacity=".46" stroke-width="2.2"/>
+      <path d="M45 47l2.5 2.5 5-6m-7.5 15 2.5 2.5 5-6" stroke="#22a49a" stroke-width="2.3"/>
+      <path d="M59 47h20m-20 11h13" stroke="#9ddbd5" stroke-width="2.2"/>
+    </g>
+    <g transform="translate(88 69)">
+      <circle r="15" fill="#148b89" cy="1.5"/>
+      <circle r="15" fill="#25b9ab" stroke="white" stroke-width="2"/>
+      <path d="M-6 0l4 4 8-9" stroke="white" stroke-width="2.8"/>
+    </g>
+  </svg>
+</span><span class="attachment-copy"><strong>标准答案</strong><span id="answer-file-label" class="file-label">选择文件或拖到这里</span><small class="file-size"></small></span><span class="attachment-act" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>添加</span></span><input id="answer-file" type="file" accept=".jpg,.jpeg,.png,.pdf" aria-label="标准答案" aria-describedby="original-types answer-file-label"></label></div>
+<p id="original-types" class="hint">支持 PDF、JPG、PNG，单个文件最大 20&nbsp;MB。</p>
 <div class="actions preview-buttons"><button type="button" id="question-preview" hidden>预览原题首页</button><button type="button" id="answer-preview" hidden>预览答案首页</button></div>
 <dialog id="original-preview" aria-labelledby="original-preview-title"><div class="head"><h3 id="original-preview-title"></h3><button type="button" id="close-original-preview">关闭</button></div><p id="original-preview-status" role="status" class="hint"></p><img id="original-preview-page" alt="送入识别的原件首页" hidden></dialog>
 <div id="assignment-files" class="links"></div>
-<div class="actions source-actions"><button id="manual" class="text-button">手动填写</button><button id="recognize" class="primary">生成评分草稿<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h15m-6-6 6 6-6 6"/></svg></button></div>
+<div class="actions source-actions"><button id="manual" class="text-button"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M14 5l5 5M5 14l11-11q.5-.5 1 0l4 4q.5.5 0 1L10 19l-6 1zM14 20h7"/></svg>手动填写</button><button id="recognize" class="primary">生成评分草稿<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h15m-6-6 6 6-6 6"/></svg></button></div>
 <div id="draft" hidden><h2 class="draft-title">评分草稿</h2><label>作业名称<input id="task-title" maxlength="200"></label>
 <details id="source-text"><summary>查看或修改题干与答案</summary><div class="columns"><label>题干<textarea id="question" rows="5"></textarea></label>
 <label>标准答案<textarea id="answer" rows="5"></textarea></label></div></details>
 <div class="head rubric-heading"><h3>评分细则</h3><output id="rubric-total" aria-label="评分总分"></output></div><div id="rubric"></div><p id="rubric-note" class="muted"></p>
 <div class="actions"><button id="add-item">添加评分项</button><button id="save-task" class="primary">确认作业，进入批改</button></div></div></fieldset></details></article>
 <div id="grading-area" hidden><article id="batch-upload" tabindex="-1"><h2>上传全班答卷</h2>
-<label class="upload batch-picker"><svg class="file-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M4 15v4.5A1.5 1.5 0 0 0 5.5 21h13a1.5 1.5 0 0 0 1.5-1.5V15"/></svg><strong>选择或拖入学生答卷</strong><input id="submissions" type="file" accept=".jpg,.jpeg,.png,.pdf" multiple aria-describedby="submission-help">
-<span id="submission-help" class="hint">可分次添加。每份答卷一个 PDF、JPG 或 PNG 文件，最大 20 MB。</span></label>
+<label class="upload batch-picker"><svg class="batch-art" viewBox="0 0 100 88" aria-hidden="true">
+  <defs><linearGradient id="batch-front" x1="0" y1="0" x2=".85" y2="1"><stop stop-color="#8eb4ff"/><stop offset="1" stop-color="#4562de"/></linearGradient></defs>
+  <path fill="#304cc5" d="M10 19q0-6 6-6h22l6 7h38q6 0 6 6v47H10z"/>
+  <g transform="rotate(-7 43 45)"><rect x="19" y="12" width="50" height="60" rx="5" fill="#e4ecff"/></g>
+  <g transform="rotate(8 56 46)"><rect x="30" y="9" width="50" height="60" rx="5" fill="white" stroke="#b2c6ff"/><path d="M37 20h25m-25 8h35" stroke="#a6bcff" stroke-width="3"/></g>
+  <path fill="url(#batch-front)" d="M8 42a6 6 0 0 1 6-7h70a6 6 0 0 1 6 7l-3 29a7 7 0 0 1-7 6H18a7 7 0 0 1-7-6z"/>
+  <path d="M49 67V46m-9 9 9-9 9 9" stroke="white" stroke-width="3.5"/>
+</svg><strong>选择或拖入学生答卷</strong><input id="submissions" type="file" accept=".jpg,.jpeg,.png,.pdf" multiple aria-describedby="submission-help">
+<span id="submission-help" class="hint">每份答卷一个文件，可分多次添加。支持 PDF、JPG、PNG，单个文件最大 20 MB。</span></label>
 <p id="file-notice" class="upload-error" role="status" hidden></p>
 <details id="pending-files" hidden><summary id="pending-count"></summary><ul id="pending-list" class="pending-list"></ul></details>
 <div class="actions"><button id="grade" class="primary">上传并交给后台批改</button><label class="inline"><input type="checkbox" id="regrade">重新批改已处理的答卷</label></div>
@@ -87,8 +142,19 @@
 <label class="upload"><span id="library-file-label">选择课件或讲义</span><input type="file" id="library-file" accept=".pptx,.pdf,.md,.txt"></label><label class="inline" id="ocr-label"><input id="ocr" type="checkbox">识读图片与扫描页</label>
 <p id="upload-help" class="hint"></p><p id="upload-state" role="status" class="hint" hidden></p><button class="primary" id="library-publish">发布课件</button></dialog></section>
 
-<section id="feedback" aria-label="课堂反馈" hidden><article><h2>收集课堂反馈</h2><label>本次课堂主题<input id="lesson-title" placeholder="例如：闭环控制与反馈" maxlength="100"></label>
-<button id="open-lesson" class="primary">开始收集</button><div id="lesson-history"></div></article>
+<section id="feedback" aria-label="课堂反馈" hidden><article class="lesson-create"><div class="lesson-heading"><div><h2>收集课堂反馈</h2><p>输入本节课的主题，生成课堂码发给学生。</p></div><svg class="lesson-art" aria-hidden="true" viewBox="0 0 130 106">
+  <defs>
+    <linearGradient id="airfoil" x1="0" y1="0" x2=".9" y2="1"><stop stop-color="#bccfff"/><stop offset=".56" stop-color="#7096f9"/><stop offset="1" stop-color="#4665df"/></linearGradient>
+  </defs>
+  <path d="M4 86c16 9 36-1 26-9-11-9-18 19 6 18q12 0 21-14" stroke="#7a95f1" stroke-width="1.7" stroke-dasharray="3.5 5"/>
+  <path d="m19 41 93-32-34 75-20-20-2 11L45 53Z" fill="#3750c0"/>
+  <path d="m19 41 93-32-67 44Z" fill="#96b3ff"/>
+  <path d="M112 9 56 75l6-19Z" fill="#203aa1"/>
+  <path d="m112 9-34 75-22-28Z" fill="url(#airfoil)"/>
+  <path d="m45 53 67-44-56 47-1 19Z" fill="#cadbff"/>
+</svg></div>
+<div class="lesson-form"><label>本次课堂主题<input id="lesson-title" placeholder="例如，闭环控制与反馈" maxlength="100"></label>
+<button id="open-lesson" class="primary">开始收集</button></div><div id="lesson-history"></div></article>
 <article id="lesson-detail" hidden><div class="head"><h2 id="lesson-name">本轮反馈</h2><button id="lesson-refresh">刷新反馈</button></div>
 <div class="class-code"><div><small>学生课堂码</small><strong id="lesson-code"></strong></div><button id="copy-code">复制课堂码</button></div>
 <div class="actions"><button id="copy-owner">复制教师管理链接</button><button id="feedback-csv">导出反馈表</button><button id="close-lesson">结束收集</button></div>

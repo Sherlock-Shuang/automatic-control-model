@@ -109,6 +109,15 @@ def test_experiment_draft_persistence_comparison_and_export(lab_browser, width, 
               slider.value = value; slider.dispatchEvent(new Event('input', {bubbles:true}));
             }""", value)
 
+        probe = page.get_by_role("slider", name="对比时刻（秒）")
+        assert page.locator("[data-time]").inner_text() == "1.68 s"
+        assert page.locator("[data-current]").inner_text() == "1.309"
+        assert page.locator("[data-reference]").inner_text() == "0.849"
+        probe.press("Home")
+        assert page.locator("[data-current]").inner_text() == "0.000"
+        assert page.locator("[data-reference]").inner_text() == "0.000"
+        probe.click(position={"x": probe.bounding_box()["width"] / 2, "y": 6})
+        assert float(probe.input_value()) == pytest.approx(5, abs=.05)
         assert row("超调量").get_by_role("cell").first.inner_text() == "30.9%"
         assert row("阻尼状态").get_by_role("cell").first.inner_text() == "欠阻尼"
         assert row("峰值时间").get_by_role("cell").first.inner_text() == "1.68 秒"
@@ -125,6 +134,8 @@ def test_experiment_draft_persistence_comparison_and_export(lab_browser, width, 
         assert row("阻尼状态").get_by_role("cell").all_inner_texts() == ["过阻尼", "临界阻尼"]
         assert row("峰值时间").get_by_role("cell").first.inner_text() == "无有限峰值"
         page.get_by_label("观察时长").select_option("20")
+        probe.press("End")
+        assert page.locator("[data-time]").inner_text() == "20.00 s"
         observation = page.get_by_role("textbox", name="我的预测与观察")
         observation.fill("提高阻尼后，原来的峰值消失。")
         navigate(page, "课程答疑")
@@ -150,7 +161,24 @@ def test_experiment_draft_persistence_comparison_and_export(lab_browser, width, 
         assert slider.input_value() == "1.5" and frequency.input_value() == "3"
         page.get_by_role("button", name="恢复初始参数").click()
         assert slider.input_value() == "0.35" and frequency.input_value() == "2"
+        assert probe.input_value() == "1.68"
         assert page.get_by_label("观察时长").input_value() == "10"
         assert observation.input_value() == "提高阻尼后，原来的峰值消失。"
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_empty_study_pages_keep_the_draft(lab_browser, width):
+    context, page, _ = open_page(*lab_browser, width=width)
+    try:
+        question = page.get_by_role("textbox", name="课程问题")
+        question.fill("阻尼比与峰值时间有什么关系？")
+        for title in ("学习笔记", "复习卡"):
+            navigate(page, title)
+            page.get_by_role("button", name="去提问", exact=True).click()
+            assert question.input_value() == "阻尼比与峰值时间有什么关系？"
+            assert question.evaluate("field => document.activeElement === field")
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     finally:
         context.close()

@@ -26,7 +26,10 @@ async function select(name) {
   current = name;
   tabs.forEach(tab => {
     const active = tab.dataset.tab === name;
-    if (active) { tab.setAttribute('aria-current','page'); el('page-title').textContent = tab.textContent; }
+    if (active) {
+      tab.setAttribute('aria-current','page');
+      el('page-title').replaceChildren(tab.querySelector('svg').cloneNode(true), tab.textContent);
+    }
     else tab.removeAttribute('aria-current');
     el(tab.dataset.tab).hidden = !active;
   });

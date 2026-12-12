@@ -1,4 +1,4 @@
-import {button, el, notice, rich, sourceTitle, standaloneSource} from './ui.js';
+import {button, el, icon, notice, rich, sourceTitle, standaloneSource} from './ui.js';
 
 // The source conversation and turn identify a card. Separate keys let tabs
 // save different cards without overwriting the rest of the collection.
@@ -100,7 +100,9 @@ export function reviewButton({token,turn,question,answer,sources}) {
     if (!token || !turn) return notice('等对话保存后再制卡。');
     editor({...source, question, answer, sources, due:Date.now(), days:0}, update);
   });
-  function update() { item.textContent = read(cardKey(source)) ? '编辑复习卡' : '制成复习卡'; }
+  const label = el('span');
+  item.append(icon('review'), label);
+  function update() { label.textContent = read(cardKey(source)) ? '编辑复习卡' : '制成复习卡'; }
   update();
   return item;
 }
@@ -118,7 +120,7 @@ function later(days) {
   return date.getTime();
 }
 
-export function mountReview(host, {openChat, openSource}) {
+export function mountReview(host, {openChat, openSource, empty}) {
   host.className = 'review-page';
   let all = false, selected, revealed = false, last;
 
@@ -143,7 +145,11 @@ export function mountReview(host, {openChat, openSource}) {
       host.append(row);
     }
     if (current) study(current, due.length);
-    else if (!cards.length) host.append(el('p','在一条助教回答下点「制成复习卡」，就可以在这里回忆和核对。','review-empty'));
+    else if (!cards.length) {
+      const start = empty();
+      start.classList.add('review-empty');
+      host.replaceChildren(start);
+    }
     else if (!all) host.append(el('p','今天的卡片已复习完。下一次复习在 ' + when(cards[0].due) + '。','review-empty'));
     if (all && !current) {
       const list = el('div',null,'review-list');

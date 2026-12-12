@@ -8,6 +8,12 @@ export function el(tag, text, cls) {
   if (cls) item.className = cls;
   return item;
 }
+export function icon(name, prefix = 'i-') {
+  const ns = 'http://www.w3.org/2000/svg', svg = document.createElementNS(ns, 'svg');
+  const use = document.createElementNS(ns, 'use');
+  use.setAttribute('href', '#' + prefix + name); svg.setAttribute('aria-hidden', 'true');
+  svg.append(use); return svg;
+}
 export function button(label, action, cls) {
   const item = el('button', label, cls);
   item.type = 'button';

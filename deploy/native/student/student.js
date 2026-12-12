@@ -1,7 +1,7 @@
 import { coursePageURL, prepareQuestionConnection } from '/course-client.js';
 import { bindQuickFind } from '/quick-find.js';
 import { bindHistory, readHistory } from './history.js';
-import { $, api, button, download, el, loadValue, notice, response, rich, run, saveValue, sourceTitle, standaloneSource, streamRenderer } from './ui.js';
+import { $, api, button, download, el, icon, loadValue, notice, response, rich, run, saveValue, sourceTitle, standaloneSource, streamRenderer } from './ui.js';
 import { courseLibrary } from './library.js';
 import { bookSearch } from './book-search.js';
 import { observeAnswer } from './answer-timing.js';
@@ -42,12 +42,6 @@ function updateSend() {
   send.setAttribute('aria-busy', String(busy));
   send.setAttribute('aria-label', busy ? '正在回答' : '发送');
   send.title = send.getAttribute('aria-label');
-}
-function icon(name) {
-  const ns = 'http://www.w3.org/2000/svg', svg = document.createElementNS(ns, 'svg');
-  const use = document.createElementNS(ns, 'use');
-  use.setAttribute('href', '#i-' + name); svg.setAttribute('aria-hidden', 'true');
-  svg.append(use); return svg;
 }
 function remember() {
   if (!token) return;
@@ -256,19 +250,29 @@ function assistant(container, data, turn) {
         token, turn, question:messages[(turn-1)*2]?.content, answer:data.content, sources:data.sources || []
       }));
     }
-    if(data.measurement)actions.append(button('导出本题评测样本',()=>{
-      const allowed=['id','kind','title','chapter','excerpt','location','page','unit','time_range'];
-      const sources=(data.sources || []).map(s=>Object.fromEntries(allowed.filter(k=>s[k]!==undefined).map(k=>[k,s[k]])));
-      const sample={...data.measurement,status:data.error?'error':'ok',question:messages[(turn-1)*2].content,
-        answer:data.content,sources:sources.slice(0,3),answer_sources:sources};
-      const timing = data.browser_timing || loadValue('timing.' + data.measurement.id);
-      if (timing) sample.browser_timing = timing;
-      const json=JSON.stringify({schema:'course.qa-evaluation.v1',samples:[sample]},null,2)
-        .replace(/([?#&](?:amp;)?(?:chat|feedback_manage|pilot_manage|invite)=)[A-Za-z0-9_.-]+/g,'$1…');
-      download(new Blob([json],{type:'application/json'}),'课程问答评测.json');
-    }));
-    const fork = button('从这里继续',async()=>{ const r=await api(chatPath('/fork'),'POST',{turn});await openChat(r.token); });
-    fork.prepend(icon('fork')); actions.append(fork);
+    const fork = button('', async () => {
+      const result = await api(chatPath('/fork'),'POST',{turn});
+      await openChat(result.token);
+    }, 'answer-fork');
+    fork.title = fork.ariaLabel = '从这里继续';
+    fork.append(icon('fork'), el('span','从这里继续'));
+    actions.append(fork);
+    if (data.measurement) {
+      const exportSample = button('', () => {
+        const allowed=['id','kind','title','chapter','excerpt','location','page','unit','time_range'];
+        const sources=(data.sources || []).map(s=>Object.fromEntries(allowed.filter(k=>s[k]!==undefined).map(k=>[k,s[k]])));
+        const sample={...data.measurement,status:data.error?'error':'ok',question:messages[(turn-1)*2].content,
+          answer:data.content,sources:sources.slice(0,3),answer_sources:sources};
+        const timing = data.browser_timing || loadValue('timing.' + data.measurement.id);
+        if (timing) sample.browser_timing = timing;
+        const json=JSON.stringify({schema:'course.qa-evaluation.v1',samples:[sample]},null,2)
+          .replace(/([?#&](?:amp;)?(?:chat|feedback_manage|pilot_manage|invite)=)[A-Za-z0-9_.-]+/g,'$1…');
+        download(new Blob([json],{type:'application/json'}),'课程问答评测.json');
+      }, 'answer-export');
+      exportSample.title = exportSample.ariaLabel = '导出本题评测样本';
+      exportSample.append(icon('download'));
+      actions.append(exportSample);
+    }
     if(data.error)actions.append(button('重新提问',()=>askExample(messages[(turn-1)*2]?.content || '')));
     container.append(actions);
   }
@@ -316,7 +320,7 @@ function renderChat() {
   const box=$('#messages');box.replaceChildren();for(const url of toastImageUrls)URL.revokeObjectURL(url);toastImageUrls=[];
   const empty=!loading && !messages.length;
   $('#chat-view').classList.toggle('is-empty',empty);
-  $('#question').placeholder=empty?'输入问题，或粘贴一道题的截图…':'继续提问…';
+  $('#question').placeholder=empty?'输入问题，或粘贴题目截图…':'继续提问…';
   updateHeading();
   updateSend();
   if(loading){box.append(el('p','正在读取对话…','status'));return;}
@@ -431,11 +435,27 @@ async function send(e) {
   } finally {if(frame)cancelAnimationFrame(frame);busy=false;updateSend();}
 }
 
+function studyStart(kind, title, hint) {
+  const panel = el('section', null, 'study-start');
+  const art = icon(kind, 'art-');
+  const ask = button(messages.length ? '回到当前对话' : '去提问', async () => {
+    setStudyMode('ask');
+    await show('chat');
+    if (!messages.length) $('#question').focus();
+  }, 'primary');
+  const actions = el('div', null, 'actions');
+  actions.append(ask);
+  if (kind === 'notes') actions.append(button('打开教材', () => library.openBook()));
+  panel.append(art, el('h2', title), el('p', hint), actions);
+  return panel;
+}
 async function renderNotes(target) {
-  if(!token){target.append(el('p','在回答或教材摘录旁点「存入笔记」，就能在这里回看。','hint'));return;}
+  const empty = () => target.append(studyStart('notes', token ? '这条对话还没有笔记' : '记下第一条笔记',
+    '点「存入笔记」收藏回答或教材摘录，再到这里补充自己的理解。'));
+  if (!token) return empty();
   target.replaceChildren(el('p', '正在加载学习笔记…', 'hint'));
   const list=await api(chatPath('/notes')); target.replaceChildren();
-  if(!list.length){target.append(el('p','这条对话还没有学习笔记。打开一条回答或课程资料，即可收藏。','hint'));return;}
+  if (!list.length) return empty();
   target.append(button('导出 Markdown',async()=>download(await (await response(chatPath('/notes/export'))).blob(),'自动控制原理-学习笔记.md')));
   for(const n of list){
     const wrap=el('article',null,'card'),title=el('input'),comment=el('textarea'),excerpt=el('div',null,'excerpt note-excerpt');
@@ -452,12 +472,18 @@ function feedback(target, topic) {
   const form=el('form',null,'row'), code=el('input'), output=el('div');
   code.placeholder='请输入老师提供的课堂码或试点码';code.setAttribute('aria-label','课堂码');code.required=true;code.maxLength=30;
   code.value=initial.get('feedback') || (!topic && initial.get('pilot')) || loadValue('class','');
-  form.append(code,el('button','进入课堂'));target.append(form,output);
+  const entry = el('div', null, 'lesson-entry');
+  const heading = el('div', null, 'lesson-invite');
+  heading.append(icon('feedback', 'art-'), el('h2', '加入课堂'));
+  form.append(code, el('button', '进入课堂', 'primary'));
+  entry.append(heading, form);
+  output.className = 'lesson-response';
+  target.append(entry, output);
   const pilot=loadValue('pilot.last','');
   const tip=el('div',null,'pilot-entry');
-  tip.append(el('span','用课堂码给老师反馈，用 P- 开头的试点码参加前后测。','hint'));
+  tip.append(el('span','输入课堂码，向老师反馈学习情况。参加前后测请用 P- 开头的试点码。','hint'));
   if(pilot && !topic)tip.append(button('回到试点 '+pilot,()=>openPilot(pilot,id=>show('map',id))));
-  target.append(tip);
+  entry.append(tip);
   form.onsubmit=e=>{e.preventDefault();run(async()=>{
     const value=code.value.trim().toUpperCase().replace(/[\s－—–-]+/g,'-');
     if(/^P-/.test(value)) {
@@ -554,7 +580,7 @@ async function show(next, argument) {
   if(changed && view==='chat')chatScroll={top:window.scrollY, atEnd:latestInView()};
   view=next;updateHeading();
   for(const n of document.querySelectorAll('[data-view]')) {if(n.dataset.view===next)n.setAttribute('aria-current','page');else n.removeAttribute('aria-current');}
-  const space=$('#workspace');$('#chat-view').hidden=next!=='chat';space.hidden=next==='chat';$('#copy-chat').hidden=!token||next!=='chat';
+  const space=$('#workspace');space.dataset.section=next;$('#chat-view').hidden=next!=='chat';space.hidden=next==='chat';$('#copy-chat').hidden=!token||next!=='chat';
   if(next==='chat'){
     if(!busy)renderChat();
     if(changed)window.scrollTo(0,chatScroll?.atEnd?document.documentElement.scrollHeight:chatScroll?.top || 0);
@@ -585,6 +611,7 @@ async function show(next, argument) {
       });
     } else if (next === 'review') {
       mountReview(page, {
+        empty: () => studyStart('review', '制作第一张复习卡', '在助教回答下点「制成复习卡」，再到这里核对答案，安排下次复习。'),
         openChat: async (chat, turn) => {
           await openChat(chat);
           if (view === 'chat' && token === chat)

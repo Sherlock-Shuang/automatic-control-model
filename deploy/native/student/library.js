@@ -252,9 +252,11 @@ export function courseLibrary(attach, save) {
   }
   async function library(target, initialType = '教材') {
     const tabs = el('div', null, 'tabs'), result = el('div');
+    target.className = 'resource-library';
     target.replaceChildren(tabs, result);
     async function select(type) {
       const serial = ++scope;
+      result.className = type === '教材' ? 'book-catalog' : 'resource-catalog';
       for (const item of tabs.children) item.setAttribute('aria-current', String(item.dataset.type === type));
       result.replaceChildren(el('p','正在读取课程资料…','hint'));
       try {
@@ -262,7 +264,9 @@ export function courseLibrary(attach, save) {
           const data = await api('/book'); if (serial !== scope) return;
           result.replaceChildren(bookSearch(open));
           if (!data.pages) { result.append(el('p','教材原件尚未发布。','hint')); return; }
-          result.append(sourceRow('打开《自动控制原理》', 'PDF · ' + data.pages + ' 页', openBook));
+          const book = sourceRow('打开《自动控制原理》', 'PDF · ' + data.pages + ' 页', openBook);
+          book.prepend($('.book-thumb').cloneNode(true));
+          result.append(book);
           const outline = el('div', null, 'list');
           for (const ch of data.outline) {
             const d = el('details'); d.append(el('summary', ch.label),
@@ -290,12 +294,12 @@ export function courseLibrary(attach, save) {
             };
             search.oninput=render; render(); body.replaceChildren(search,items);
           })));
-          if(!list.length) result.append(el('p','老师还没有发布课堂字幕。','hint'));
+          if (!list.length) result.append($('.audio-thumb').cloneNode(true), el('p','老师还没有发布课堂字幕。','hint'));
         } else {
           const list=await api('/materials'); if(serial!==scope)return;
           result.replaceChildren(...list.map(m=>sourceRow(m.title,m.ext.toUpperCase()+' · '+m.units+' 页／段',
             ()=>open({kind:'material',material_id:m.id,unit:1,title:m.title}))));
-          if(!list.length)result.append(el('p','老师还没有发布课件。','hint'));
+          if (!list.length) result.append($('.slides-thumb').cloneNode(true), el('p','老师还没有发布课件。','hint'));
         }
       } catch (e) { if(serial===scope)result.replaceChildren(el('p',e.message,'hint'),button('重试',()=>select(type))); }
     }
