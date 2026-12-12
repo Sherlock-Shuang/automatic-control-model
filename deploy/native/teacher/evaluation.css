@@ -16,6 +16,25 @@
 .eval-review-heading { display: flex; align-items: baseline; justify-content: space-between; gap: .6rem; flex-wrap: wrap; }
 .eval-review-heading h3 { overflow-wrap: anywhere; }
 #sample-review .pre { overflow-wrap: anywhere; }
+.eval-quality { font-size:.93rem; line-height:1.8; }
+#sample-review .eval-filters { margin-block:1.3rem .5rem; }
+#sample-review .course-math.pre { display:block; white-space:pre-wrap; line-height:1.85; }
+#teacher-guides > summary { font: 500 18px/1.5 var(--font-heading); cursor:pointer; }
+#guide-editor { min-width:0; }
+#guide-editor .course-math { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.85; }
+#guide-editor .guide-evidence { background:var(--canvas); border-radius:10px; margin:1rem 0; padding:.9rem 1.1rem; }
+#guide-editor .guide-evidence summary { cursor:pointer; color:var(--source-ink); }
+#guide-editor .guide-evidence p { font-size:.93rem; max-height:18rem; overflow:auto; }
+#guide-editor .guide-preview { padding:0 1rem; border-inline-start:2px solid var(--source-ink); }
+#guide-editor .guide-state { color:var(--source-ink); }
+#guide-editor select { min-width:0; width:100%; max-width:100%; text-overflow:ellipsis; }
+#guide-editor label { min-width:0; }
+#guide-editor textarea { width:100%; line-height:1.65; resize:vertical; }
+#guide-editor [role=alert] { color:var(--color-text-danger, #9e3625); }
+#guide-editor .guide-bar { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:.6rem; align-items:end; }
+#guide-editor .guide-bar label { margin:0; }
+#guide-editor .guide-bar button { min-height:44px; }
+#guide-editor p:empty { display:none; }
 @media (max-width: 800px) {
   .eval-grid { grid-template-columns: 1fr; }
   .eval-indicator { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: .18rem .8rem; padding: .85rem .3rem; }

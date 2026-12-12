@@ -1,4 +1,6 @@
 import {el, enc, node, action, bind, changed, choices, field, read, post, saveBlob, notice} from './ui.js';
+import {displayNotation, mathText} from '/course-math.js';
+import {bindGuides} from './guides.js';
 
 let current, requestId = 0;
 
@@ -34,6 +36,27 @@ function sampleCounts(m) {
   return `共 ${m.samples ?? 0} 道问答，已核对 ${m.reviewed ?? 0} 道，还有 ${m.pending ?? 0} 道待核对。`;
 }
 
+function routeNote(rows) {
+  const models=rows.filter(r=>r.mode==='model' && r.status==='ok');
+  if(!models.length)return '';
+  const groups=[['regular','常规问答'],['qwen-flash','简短问答（Qwen-Flash）'],[undefined,'未记录模型路径']];
+  return groups.map(([value,label])=>{
+    const batch=models.filter(r=>r.model_route===value);
+    if(!batch.length)return '';
+    const times=batch.map(r=>r.browser_timing?.complete_visible_ms).filter(Number.isFinite);
+    const mean=times.length?seconds(times.reduce((a,b)=>a+b,0)/times.length):'待采样';
+    return label+' '+batch.length+' 道，完整呈现平均用时 '+mean+'（'+times.length+' 道有读数）。';
+  }).filter(Boolean).join('　');
+}
+
+function qualityText(stats) {
+  if (!stats) return '';
+  const value = percent(stats.correct,stats.assessed) || '待核对';
+  return '答案正确率　'+value+'。已判正误的 '+stats.assessed+' 道实质回答中，正确 '+stats.correct+
+    ' 道，部分正确 '+stats.partial+' 道，错误 '+stats.incorrect+' 道。另有 '+stats.unassessed+
+    ' 道已核对出处的实质回答待判正误。只把完全正确计入分子。';
+}
+
 function alternateBasis(m) {
   if (el('eval-basis').value === 'precision') {
     const hits = percent(m.hits, m.reviewed);
@@ -54,7 +77,10 @@ function renderMetrics(m) {
   }
   const timing = node('details', null, 'eval-timing');
   timing.append(node('summary','查看首段、完整回答与服务端计时口径'), ...timingNotes(m).map(s => node('p',s,'hint')));
+  const usage=routeNote(current.rows);
+  if(usage)timing.append(node('p',usage,'hint'));
   el('metrics').replaceChildren(node('p', sampleCounts(m), 'eval-counts'), grid, node('p', alternateBasis(m), 'hint'),timing);
+  if (current.answer_quality) el('metrics').insertBefore(node('p',qualityText(current.answer_quality),'eval-quality'),timing);
 }
 
 function nextPending(rows, id) {
@@ -70,30 +96,44 @@ function sampleReview() {
   box.replaceChildren();
   if (!row) { box.append(node('p','当前筛选下没有问答样本。','hint')); return; }
   const heading = node('div',null,'eval-review-heading');
-  heading.append(node('h3',row.question));
+  heading.append(mathText('h3',row.question,''));
   const next = nextPending(current.rows, row.id);
   if (next) heading.append(action('下一条待核对', () => {
     el('sample-list').value = next.id; sampleReview(); el('sample-list').focus();
   }));
-  box.append(heading,node('p',row.answer || '本次问答未完成。','pre'));
+  box.append(heading,mathText('p',displayNotation(row.answer || '本次问答未完成。')));
   if (row.status !== 'ok') return;
   if (row.answer_sources.length) {
     const cited = node('details'); cited.append(node('summary','查看本次回答提供的依据'));
-    row.answer_sources.forEach(s => cited.append(node('p',sourceText(s),'pre'))); box.append(cited);
+    row.answer_sources.forEach(s => cited.append(mathText('p',sourceText(s)))); box.append(cited);
   }
   box.append(node('h3','核对检索相关性'));
   const selects = row.sources.map((s,index) => {
     const select = node('select');
     choices(select,[['','请选择'],['yes','与问题相关'],['no','与问题无关']],
       row.review ? (row.review.relevance[index] ? 'yes' : 'no') : '');
-    box.append(field(sourceText(s),select)); return select;
+    const evidence=node('label');
+    evidence.append(mathText('span',sourceText(s)),select);
+    box.append(evidence);return select;
   });
   if (!selects.length) box.append(node('p','本题没有返回检索片段。','hint'));
   const judgement = node('select'); choices(judgement,[['','请选择'],...Object.entries(current.judgements)],row.review?.judgement);
-  box.append(field('回答是否有据',judgement), action('保存本题评价',async () => {
+  const correctness=node('select'), comment=node('textarea');
+  choices(correctness,[['','暂不判断'],...Object.entries(current.correctness || {})],row.review?.correctness || '');
+  comment.rows=2;comment.maxLength=500;comment.value=row.review?.comment || '';
+  comment.placeholder='例如：漏写了零初始条件，或把振荡频率当作自然频率。';
+  const checks=node('div',null,'eval-filters');
+  const toggle=()=>{correctness.disabled=judgement.value==='abstained';};
+  judgement.onchange=toggle;toggle();
+  checks.append(field('回答是否有据',judgement));
+  if(current.correctness)checks.append(field('对照参考解法判正误',correctness));
+  box.append(checks);
+  if(current.correctness)box.append(field('核对说明（选填）',comment));
+  box.append(action('保存本题评价',async () => {
     if (!judgement.value || selects.some(s => !s.value)) throw new Error('请核对每条片段的相关性并评价回答。');
     const atSave = requestId;
-    await read('/evaluations/' + enc(row.id) + '/review',post({revision:row.revision,relevance:selects.map(s => s.value === 'yes'),judgement:judgement.value}));
+    const extra=current.correctness?{correctness:correctness.disabled?'':correctness.value,comment:comment.value.trim()}:{};
+    await read('/evaluations/' + enc(row.id) + '/review',post({revision:row.revision,relevance:selects.map(s => s.value === 'yes'),judgement:judgement.value,...extra}));
     if (atSave === requestId) await loadEvaluations(undefined, el('sample-list').value);
     notice('本题评价已保存。');
   }));
@@ -149,6 +189,7 @@ async function sampleBatch(files, title) {
 }
 
 export function bindEvaluations() {
+  bindGuides();
   changed('eval-basis', () => { if (current) renderMetrics(current.metrics); });
   changed('sample-list',sampleReview); changed('eval-group',() => loadEvaluations()); changed('eval-mode',() => loadEvaluations());
   bind('eval-refresh',() => loadEvaluations());
@@ -160,7 +201,7 @@ export function bindEvaluations() {
   });
   bind('eval-export',() => {
     if (!current) throw new Error('请先加载评测记录。');
-    saveBlob(new Blob([JSON.stringify({group:el('eval-group').value || null,mode:el('eval-mode').value, retrieval_basis:el('eval-basis').value, metrics:current.metrics, rows:current.rows},null,2)],{type:'application/json'}),'问答评测明细.json');
+    saveBlob(new Blob([JSON.stringify({group:el('eval-group').value || null,mode:el('eval-mode').value, retrieval_basis:el('eval-basis').value, metrics:current.metrics, answer_quality:current.answer_quality, rows:current.rows},null,2)],{type:'application/json'}),'问答评测明细.json');
   });
   bind('eval-summary',() => {
     if (!current) throw new Error('请先加载评测记录。');
@@ -168,6 +209,10 @@ export function bindEvaluations() {
     const summary = ['# 课堂问答评测','',el('eval-group').selectedOptions[0]?.text + ' · ' + el('eval-mode').selectedOptions[0]?.text,'',sampleCounts(m),'',
       '| 项目 | 本批结果 | 立项目标 | 统计口径 |','| --- | --- | --- | --- |',
       ...indicators(m).map(i => `| ${i.name} | ${i.value ?? i.empty} | ${i.target} | ${i.detail} |`),'',alternateBasis(m),'',...timingNotes(m)];
+    const usage=routeNote(current.rows);
+    if(usage)summary.push('',usage);
+    if(current.answer_quality)summary.push('',qualityText(current.answer_quality),
+      '正误由教师对照参考解法判断。未判正误的回答、未实质作答和失败记录均不计入这个比例。');
     saveBlob(new Blob([summary.join('\n')],{type:'text/markdown;charset=utf-8'}),'课堂问答评测.md');
   });
 }

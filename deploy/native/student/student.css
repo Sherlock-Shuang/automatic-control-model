@@ -202,6 +202,10 @@ textarea { display: block; width: 100%; resize: vertical; }
 label { font-size: 14px; }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; margin: 12px 0; }
 .card p { line-height: 1.7; }
+.sample-consent { margin:12px 0; padding:14px 16px; border-radius:10px; background:var(--source-wash,var(--surface)); border:1px solid var(--line); }
+.sample-consent .hint { margin:5px 0 0; }
+.card label:has(input[type=checkbox]) { display:flex; align-items:center; gap:8px; padding:8px 0; cursor:pointer; }
+.card input[type=checkbox] { flex:none; width:16px; height:16px; margin:0; accent-color:var(--source-ink); }
 .note-excerpt { max-height: 14rem; overflow: auto; }
 .status { color: var(--muted); font-size: 14px; }
 .status.awaiting::before { content: ''; display: inline-block; width: 7px; height: 7px; margin: 0 8px 1px 0; border-radius: 50%; background: var(--accent); }

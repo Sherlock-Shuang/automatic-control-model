@@ -1,7 +1,9 @@
 from dotenv import load_dotenv
+from contextlib import asynccontextmanager
 from pathlib import Path
 import os
 from hmac import compare_digest
+from threading import Thread
 
 # 1. 优先加载环境变量 (必须在导入 homework 之前，否则 ai_pipeline 获取不到 key)
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
@@ -13,7 +15,16 @@ from backend.api import homework
 from backend.services.course_activity import TrackCourseWork, course_activity, draining_response
 import uvicorn
 
-app = FastAPI(title="自动控制原理作业辅助批改", version="2.0.0")
+@asynccontextmanager
+async def lifespan(_app):
+    if (os.getenv("COURSE_SHORT_ANSWERS") == "1" and os.getenv("COURSE_NATIVE_STUDENT_ORIGIN")
+            and os.getenv("COURSE_ANSWER_MODE", "").lower() != "local"):
+        from backend.services.course_answer import prepare_question_resources
+        Thread(target=prepare_question_resources, name="course-readers", daemon=True).start()
+    yield
+
+
+app = FastAPI(title="自动控制原理作业辅助批改", version="2.0.0", lifespan=lifespan)
 
 if os.getenv("COURSE_QUEUE_SECRET"):
     app.add_middleware(TrackCourseWork, tracked=lambda path: path.startswith("/api/"))

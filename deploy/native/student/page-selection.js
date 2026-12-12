@@ -24,6 +24,8 @@ export function passageReader(sheet, bar, page, source, attach, save) {
   const folio = el('header', null, 'paper-folio');
   folio.append(el('span', '自动控制原理'), el('span', page.printed != null ? '书页 ' + page.printed : 'PDF ' + number));
   article.append(folio);
+  if (sections.some(s => s.checked_math))
+    article.append(el('p','式（3-38）已对照教材原图校正。可切回原页核对符号。','hint'));
   const caption = el('span', null, 'selection-caption');
   caption.setAttribute('role', 'status');
   const actions = el('div', null, 'selection-actions');

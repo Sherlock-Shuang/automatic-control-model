@@ -644,7 +644,11 @@ with body:
         if attached:
             answer["question_source"] = attached
         mode = "model"
-        if answer.get("calculated"):
+        if answer.get("teacher_guide"):
+            mode = "teacher"
+        elif answer.get("guide"):
+            mode = "guide"
+        elif answer.get("calculated"):
             mode = "calculated"
         elif os.getenv("COURSE_ANSWER_MODE", "").lower() == "local":
             mode = "local"
@@ -652,6 +656,8 @@ with body:
             mode = "fallback"
         answer["measurement"] = {"id": uuid4().hex, "elapsed_ms": round((monotonic()-start)*1000, 1),
                                  "mode": mode, "status": "error" if answer.get("error") else "ok"}
+        if mode == "model" and answer.get("model_route"):
+            answer["measurement"]["model_route"] = answer["model_route"]
         save_course_turn(question, image, answer)
         for field in ("course_pending_question", "course_pending_image", "course_pending_source", "course_pending_since"):
             state.pop(field, None)

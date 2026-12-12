@@ -48,7 +48,7 @@ function valid(p) {
   return p && Number.isFinite(p.z) && p.z >= .1 && p.z <= 2 && Number.isFinite(p.w) && p.w >= .5 && p.w <= 5;
 }
 
-function diagram(svg, model, base, seconds) {
+export function diagram(svg, model, base, seconds) {
   const ns = 'http://www.w3.org/2000/svg';
   function add(name, attrs, text) {
     const e = document.createElementNS(ns, name);

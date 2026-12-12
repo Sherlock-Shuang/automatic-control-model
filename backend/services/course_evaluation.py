@@ -11,8 +11,10 @@ import sqlite3
 
 
 SCHEMA = "course.qa-evaluation.v1"
-MODES = {"model": "模型问答", "local": "本地摘答", "fallback": "模型失败后摘答", "calculated": "公式计算"}
+MODES = {"model": "模型问答", "local": "本地摘答", "fallback": "模型失败后摘答",
+         "calculated": "公式计算", "guide": "课程知识点讲解", "teacher": "教师讲解"}
 JUDGEMENTS = {"grounded": "回答有据", "hallucinated": "含无依据的断言", "abstained": "未给出实质回答"}
+CORRECTNESS = {"correct": "正确", "partial": "部分正确", "incorrect": "错误"}
 BROWSER_TIMING_SCOPE = "submit-to-visible-v1"
 
 
@@ -93,6 +95,8 @@ def read_samples(data):
                   "answer": _string(row.get("answer", ""), 200000, status == "ok"), "mode": mode,
                   "status": status, "elapsed_ms": elapsed, "sources": _sources(row.get("sources"), 3)}
         sample["answer_sources"] = _sources(row.get("answer_sources", sample["sources"]), 30)
+        if mode == "model" and row.get("model_route") in ("regular", "qwen-flash"):
+            sample["model_route"] = row["model_route"]
         if row.get("browser_timing") is not None:
             timing = _browser_timing(row["browser_timing"], status)
             if timing:
@@ -121,6 +125,12 @@ class EvaluationStore:
 
     def import_file(self, data, filename):
         samples = read_samples(data)
+        return self.import_samples(samples, filename)
+
+    def import_samples(self, samples, filename):
+        """Import canonical rows from read_samples or the closed lesson's consent store."""
+        if not samples:
+            raise ValueError("没有可导入的问答。")
         ids = sorted(s["id"] for s in samples)
         group = sha256(_dump(ids).encode()).hexdigest()
         with closing(self._connect()) as db, db:
@@ -169,18 +179,41 @@ class EvaluationStore:
             return [dict(json.loads(sample), review=json.loads(review) if review else None, revision=revision)
                     for sample, review, revision in rows]
 
-    def review(self, sid, revision, relevance, judgement):
+    def review(self, sid, revision, relevance, judgement, correctness=None, comment=None):
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT sample,revision FROM samples WHERE id=?", (sid,)).fetchone()
+            row = db.execute("SELECT sample,revision,review FROM samples WHERE id=?", (sid,)).fetchone()
             if not row or row[1] != revision:
                 raise ValueError("记录已更新，请刷新后再核对。")
             sample = json.loads(row[0])
             if (sample["status"] != "ok" or judgement not in JUDGEMENTS or len(relevance) != len(sample["sources"])
                     or any(type(v) is not bool for v in relevance)):
                 raise ValueError("请逐条判断相关性，并给出本题的回答结论。")
-            record = _dump({"relevance": relevance, "judgement": judgement})
-            db.execute("UPDATE samples SET review=?,revision=revision+1 WHERE id=?", (record, sid))
+            # Older interfaces only send relevance and grounding. Preserve the
+            # independent answer check unless this reply is now an abstention.
+            old = json.loads(row[2]) if row[2] else {}
+            record = {"relevance": relevance, "judgement": judgement}
+            if correctness is None:
+                correctness = old.get("correctness", "") if judgement != "abstained" else ""
+            if correctness:
+                if correctness not in CORRECTNESS or judgement == "abstained":
+                    raise ValueError("请只对实质回答判断正误。")
+                record["correctness"] = correctness
+            comment = old.get("comment", "") if comment is None else comment.strip()
+            if len(comment) > 500:
+                raise ValueError("核对说明最多 500 字。")
+            if comment:
+                record["comment"] = comment
+            db.execute("UPDATE samples SET review=?,revision=revision+1 WHERE id=?", (_dump(record), sid))
+
+
+def answer_quality(rows):
+    """A relevant or fully sourced answer can still contain a calculation error."""
+    marked = [s["review"] for s in rows if s["status"] == "ok" and s.get("review")
+              and s["review"]["judgement"] != "abstained"]
+    counts = {key: sum(r.get("correctness") == key for r in marked) for key in CORRECTNESS}
+    assessed = sum(counts.values())
+    return {**counts, "assessed": assessed, "unassessed": len(marked) - assessed}
 
 
 def metrics(rows):

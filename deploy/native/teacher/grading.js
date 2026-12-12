@@ -1,4 +1,5 @@
 import {el, enc, node, action, bind, changed, choices, field, read, request, post, form, download, saveBlob, notice} from './ui.js';
+import {mathText} from '/course-math.js';
 
 import {bindBatches, hexDigest, refreshBatches, resetBatches, unfinishedBatchItems, uploadingBatch} from './batches.js';
 
@@ -374,12 +375,12 @@ async function openReport(id) {
   box.append(action('导出完整评阅报告',() => download(reportRoot(id),(data.filename || '答卷') + '_评阅报告.json')));
   if (data.question_text || data.standard_answer) {
     const reference = node('details'); reference.append(node('summary','查看本次题干与标准答案'));
-    if (data.question_text) reference.append(node('h3','题干'),node('p',data.question_text,'pre'));
-    if (data.standard_answer) reference.append(node('h3','标准答案'),node('p',data.standard_answer,'pre'));
+    if (data.question_text) reference.append(node('h3','题干'),mathText('p',data.question_text));
+    if (data.standard_answer) reference.append(node('h3','标准答案'),mathText('p',data.standard_answer));
     box.append(reference);
   }
   for (const reason of [...data.review_reasons,...data.warnings]) box.append(node('p', reason, 'hint'));
-  if (data.overall_feedback) box.append(node('p',data.overall_feedback));
+  if (data.overall_feedback) box.append(mathText('p',data.overall_feedback));
   if (data.extracted_steps.length) {
     const text = node('details'); text.append(node('summary','查看识别出的学生作答'));
     data.extracted_steps.forEach(s => text.append(node('p','第 ' + s.page_number + ' 页 · ' + s.content)));
@@ -397,7 +398,7 @@ async function openReport(id) {
     for (const source of detail?.rag_sources || []) {
       const excerpt = node('details');
       excerpt.append(node('summary',[source.title || '教材',source.chapter,source.page ? '第 ' + source.page + ' 页' : ''].filter(Boolean).join(' · ')),
-        node('p',source.excerpt || '没有保存摘录。','pre'));
+        mathText('p',source.excerpt || '没有保存摘录。'));
       card.append(excerpt);
     }
   }
@@ -405,7 +406,7 @@ async function openReport(id) {
     const audit = node('details'); audit.append(node('summary','查看复核前的 AI 建议和教材依据'));
     for (const d of data.ai_details) {
       audit.append(node('p','评分点 ' + d.step_id + ' · ' + (data.ai_total_score == null ? '未给出建议分' : d.points_awarded + ' 分')),
-        node('p',d.feedback || d.student_step_description,'pre')); citations(audit,d);
+        mathText('p',d.feedback || d.student_step_description)); citations(audit,d);
     }
     box.append(audit);
   }

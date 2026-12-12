@@ -7,11 +7,13 @@ from fastapi import APIRouter, File, Form, Header, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field, StrictBool
 
+from backend.api import classroom_pilot
 from backend.services import classroom_feedback as feedback
-from backend.services import course_audio, course_evaluation, course_materials, course_video
+from backend.services import course_audio, course_evaluation, course_guides, course_materials, course_video, study_topics
 
 
 router = APIRouter(prefix="/teacher")
+router.include_router(classroom_pilot.teacher)
 
 
 def validated(operation, *args):
@@ -97,8 +99,13 @@ def recording(name):
 def recording_cues(name: str):
     row = recording(name)
     playable = bool(row.cues and course_video.resolve_video_file(row.source(row.cues[0])))
-    return {"digest": row.digest, "cues": [row.source(c) for c in row.cues], "playable": playable,
-            "editable": "__asr_" in row.name and row.name.endswith(".json")}
+    raw = course_video.original_recording(name)
+    cues = [row.source(c) for c in row.cues]
+    if raw and len(raw.cues) == len(cues):
+        for old, cue in zip(raw.cues, cues):
+            if old.text != cue["excerpt"]:
+                cue["original"] = old.text
+    return {"digest": row.digest, "cues": cues, "playable": playable, "editable": True}
 
 
 @router.get("/recordings/{name}/media")
@@ -139,12 +146,20 @@ def round_data(owner):
 @router.get("/lesson")
 def lesson(owner: str = Header(alias="X-Classroom-Owner")):
     row, entries = round_data(owner)
-    return {"lesson": row, "entries": entries, "actions": feedback.ACTIONS}
+    return {"lesson": row, "entries": entries, "actions": feedback.ACTIONS,
+            "topics": study_topics.feedback_summary(entries)}
 
 
 class Arrangement(BaseModel):
     action: str
     announcement: str = Field(max_length=500)
+
+
+@router.post("/lesson/evaluations")
+def import_lesson(owner: str = Header(alias="X-Classroom-Owner")):
+    name, samples = validated(feedback.ClassroomFeedback().evaluation_batch, owner)
+    group = validated(course_evaluation.EvaluationStore().import_samples, samples, name)
+    return {"group": group, "total": len(samples), "mode": samples[0]["mode"]}
 
 
 @router.post("/lesson/publish")
@@ -190,6 +205,7 @@ def evaluations(group: str | None = None, mode: str | None = None):
     if mode:
         rows = [r for r in rows if r["mode"] == mode]
     return {"groups": store.groups(), "rows": rows, "metrics": course_evaluation.metrics(rows),
+            "answer_quality": course_evaluation.answer_quality(rows), "correctness": course_evaluation.CORRECTNESS,
             "modes": course_evaluation.MODES, "judgements": course_evaluation.JUDGEMENTS}
 
 
@@ -197,9 +213,66 @@ class Judgement(BaseModel):
     revision: int = Field(ge=0)
     relevance: list[StrictBool] = Field(max_length=3)
     judgement: str
+    correctness: str | None = Field(default=None, max_length=24)
+    comment: str | None = Field(default=None, max_length=500)
 
 
 @router.post("/evaluations/{sid}/review")
 def evaluate(sid: str, body: Judgement):
-    validated(course_evaluation.EvaluationStore().review, sid, body.revision, body.relevance, body.judgement)
+    validated(course_evaluation.EvaluationStore().review, sid, body.revision, body.relevance, body.judgement,
+              body.correctness, body.comment)
     return {"saved": True}
+
+
+def _guide(topic, entry):
+    source = study_topics.book_source(topic)
+    evidence = course_guides.evidence_id(topic, source)
+    return {"id": topic["id"], "section": topic["section"], "title": topic["title"],
+            "question": topic["ask"], "base": topic["guide"], "page": topic["page"],
+            "excerpt": source["excerpt"] if source else "", "evidence": evidence,
+            "version": entry.get("version", ""), "answer": entry.get("answer", topic["guide"]),
+            "aliases": entry.get("aliases", []),
+            "state": ("active" if evidence and entry.get("evidence") == evidence else
+                      "stale" if entry else "draft")}
+
+
+@router.get("/guides")
+def teacher_guides():
+    entries = course_guides.records()
+    return [_guide(t, entries.get(t["id"], {})) for t in study_topics.topics().values()]
+
+
+class GuideEdit(BaseModel):
+    version: str = Field(max_length=32)
+    evidence: str = Field(min_length=64, max_length=64)
+    answer: str = Field(min_length=5, max_length=1800)
+    aliases: list[str] = Field(default_factory=list, max_length=4)
+    confirmed: StrictBool
+
+
+def _guide_topic(topic_id):
+    topic = study_topics.topics().get(topic_id)
+    if not topic:
+        raise HTTPException(404, "找不到这个知识点。")
+    return topic
+
+
+@router.post("/guides/{topic_id}")
+def publish_guide(topic_id: str, body: GuideEdit):
+    topic = _guide_topic(topic_id)
+    if not body.confirmed:
+        raise HTTPException(422, "请核对教材和讲解后再发布。")
+    validated(course_guides.publish, study_topics.topics(), topic, study_topics.book_source(topic),
+              body.version, body.evidence, body.answer, body.aliases)
+    return _guide(topic, course_guides.records().get(topic_id, {}))
+
+
+class GuideVersion(BaseModel):
+    version: str = Field(min_length=32, max_length=32)
+
+
+@router.post("/guides/{topic_id}/withdraw")
+def withdraw_guide(topic_id: str, body: GuideVersion):
+    topic = _guide_topic(topic_id)
+    validated(course_guides.withdraw, topic_id, body.version)
+    return _guide(topic, {})

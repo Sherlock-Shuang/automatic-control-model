@@ -38,6 +38,7 @@ backend/main.py
 backend/native.py
 backend/requirements.txt
 backend/api/__init__.py
+backend/api/classroom_pilot.py
 backend/api/homework.py
 backend/api/learner_feedback.py
 backend/api/native_student.py
@@ -49,12 +50,15 @@ backend/services/__init__.py
 backend/services/ai_pipeline.py
 backend/services/assignment_files.py
 backend/services/classroom_feedback.py
+backend/services/classroom_pilot.py
+backend/services/pilot_analysis.py
 backend/services/course_activity.py
 backend/services/course_audio.py
 backend/services/course_answer.py
 backend/services/control_calculations.py
 backend/services/course_chat.py
 backend/services/course_evaluation.py
+backend/services/course_guides.py
 backend/services/course_images.py
 backend/services/course_materials.py
 backend/services/course_notebook.py
@@ -74,6 +78,8 @@ backend/services/report_store.py
 backend/services/remote_library.py
 backend/services/rubric_draft.py
 backend/services/storage_paths.py
+backend/services/study_topics.py
+deploy/native/student/study-topics.json
 backend/services/supabase_db.py
 frontend/app.py
 frontend/assignment_setup.py

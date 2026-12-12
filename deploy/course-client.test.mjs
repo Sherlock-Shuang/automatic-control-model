@@ -1,5 +1,22 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import {displayNotation} from './native/course-math.js';
+
+test('saved expressions render without editing the question, sources or code', () => {
+  const legacy = '传递函数 [G_{cl}(s) = \\frac{N(s)}{D(s)}] 的 (D(s)) 与 (p_i) [S1]';
+  assert.equal(displayNotation(legacy), '传递函数 $G_{cl}(s) = \\frac{N(s)}{D(s)}$ 的 $D(s)$ 与 $p_i$ [S1]');
+  const line = '超调量Mp减小，M_p = exp(−πζ/√(1−ζ²)) [S1][V1]';
+  const pretty = displayNotation(line);
+  assert.equal(pretty,'超调量$M_p$减小，$M_p$ = $\\exp(-\\frac{\\pi\\zeta}{\\sqrt{1-\\zeta^2}})$ [S1][V1]');
+  assert.equal(displayNotation(pretty),pretty);
+  assert.match(displayNotation('σ_p% = exp(-πζ/√(1-ζ²)) × 100%'),/\\sigma_p\\%.*× 100%$/);
+  assert.equal(displayNotation('ω_d、ω_n 和 t_p'), '$\\omega_d$、$\\omega_n$ 和 $t_p$');
+  for (const plain of ['[S1] [V2] [P3] (LTI) (user_id) file_t_p.txt', 'https://test.local/t_p',
+      '$$M_p = 1$$ 和 \\(ω_n\\)', '$M_p$ 和 \\[\\frac{1}{ζ}\\]', '\x60t_p\x60', '\x60\x60\x60js\nt_p\n\x60\x60\x60']) {
+    assert.equal(displayNotation(plain),plain);
+  }
+  assert.doesNotMatch(displayNotation('exp(+πζ/√(1−ζ²))'),/\\frac/);
+});
 
 let moduleIndex = 0;
 const teacher = 'https://teacher.example.edu';
@@ -79,6 +96,39 @@ test('a failed silent connection leaves normal classroom access available', asyn
   b.prepareQuestionConnection();
   assert.ok((await b.courseFetch('/student/chats',{method:'POST'})).ok);
   assert.equal(entries,2); assert.deepEqual(b.prompts,[]);
+});
+
+test('one active student draft reuses its ticket and prepares only the worker origin', async t => {
+  let entries=0, now=0;
+  const hints=[],writes=[];
+  t.mock.method(performance, 'now', () => now);
+  const b=await browser(t, ({entry,url}) => {
+    if (entry) return Response.json(replacement(++entries));
+    writes.push(url);
+    return Response.json({ok:true});
+  }, [], 'https://student.example.edu/?chat=private', 'class=test', 'student');
+  globalThis.document.head={append:link=>hints.push([link.rel,link.href,link.crossOrigin])};
+  globalThis.document.createElement=tag=>{assert.equal(tag,'link');return {remove(){}};};
+  globalThis.document.hidden=true;
+  b.prepareQuestionConnection();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(entries,0);
+  globalThis.document.hidden=false;
+  b.prepareQuestionConnection();
+  await new Promise(resolve=>setImmediate(resolve));
+  b.prepareQuestionConnection();
+  assert.deepEqual(hints,[['preconnect','https://worker-1.vercel.run/','anonymous']]);
+  assert.deepEqual(writes,[]);
+  now=42000;
+  await b.courseFetch('/student/chats',{method:'POST'});
+  assert.equal(entries,1);
+  now=91000;
+  b.prepareQuestionConnection();
+  await new Promise(resolve=>setImmediate(resolve));
+  await b.courseFetch('/student/chats/private/answer',{method:'POST'});
+  assert.equal(entries,2);
+  assert.equal(hints[1][1],'https://worker-2.vercel.run/');
+  assert.equal(writes.length,2);
 });
 
 test('opening an invite establishes a cookie without waking a VM or exposing it in the share URL', async t => {

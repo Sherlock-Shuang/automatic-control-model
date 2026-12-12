@@ -102,6 +102,8 @@ async function transcriptReader(item, body, current, focus) {
   const tools = node('div',null,'cue-tools'), audio = node('audio');
   audio.controls = true; audio.hidden = true;
   const editor = node('details'), line = node('textarea'); line.rows = 3; line.maxLength = 3000;
+  const original = node('small',null,'hint');
+  const restore = action('填入原转写',()=>{line.value=cues[active].original;line.focus();});
   let shown = 0, matches = [], stopAt = null;
   function select(index) {
     audio.pause(); stopAt = null;
@@ -114,6 +116,8 @@ async function transcriptReader(item, body, current, focus) {
       stopAt = cue.end_ms > cue.start_ms ? cue.end_ms / 1000 : null;
     }
     time.textContent = cue.time_range; excerpt.textContent = cue.excerpt; line.value = cue.excerpt;
+    original.textContent = cue.original ? '原转写　'+cue.original : '校订只更新文字，保留原始文件、时间和旧问答的引用。';
+    restore.hidden = !cue.original;
     editor.open = false;
   }
   function appendRows() {
@@ -132,7 +136,7 @@ async function transcriptReader(item, body, current, focus) {
     const query = search.value.trim().toLocaleLowerCase();
     matches = [];
     cues.forEach((cue,index) => {
-      if (!query || (cue.excerpt + ' ' + cue.time_range).toLocaleLowerCase().includes(query)) matches.push(index);
+      if (!query || (cue.excerpt + ' ' + cue.time_range+' '+(cue.original||'')).toLocaleLowerCase().includes(query)) matches.push(index);
     });
     shown = 0; list.replaceChildren(); list.scrollTop = 0;
     if (!matches.length) {
@@ -163,7 +167,7 @@ async function transcriptReader(item, body, current, focus) {
     });
   }
   if (recording.editable) {
-    editor.append(node('summary','校订本句字幕'), field('字幕文字',line), action('保存本句校订', async () => {
+    editor.append(node('summary','校订本句字幕'), original, field('字幕文字',line), restore, action('保存本句校订', async () => {
       const index = active;
       const value = line.value.trim();
       if (!value) throw new Error('请填写字幕文字。');

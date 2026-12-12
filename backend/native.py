@@ -70,7 +70,7 @@ def create_app():
         allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "X-Classroom-Owner"],
         expose_headers=["Content-Disposition", "Content-Type", "X-Course-Filename", "X-Course-Pages", "Retry-After",
                         "X-Course-Grade-Pending", "X-Course-Grade-Reports",
-                        "X-Course-Draining"],
+                        "X-Course-Draining", "X-Course-Chat"],
         max_age=300,
     )
     return app

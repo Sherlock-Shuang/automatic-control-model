@@ -35,7 +35,15 @@ def test_teacher_files_cues_and_index(client, monkeypatch):
     listed = client.get("materials").json()
     assert listed["materials"][0]["id"] == doc and listed["recordings"][0]["name"] == "课程.srt"
     cues = client.get("recordings/课程.srt/cues").json()
-    assert cues["cues"][0]["start_ms"] == 2000 and not cues["playable"] and not cues["editable"]
+    assert cues["cues"][0]["start_ms"] == 2000 and not cues["playable"] and cues["editable"]
+    edit = {"digest": cues["digest"], "index": 0, "text": "反馈系统的结构"}
+    assert client.post("recordings/课程.srt/correct", json=edit).json() == {"saved": True}
+    revised = client.get("recordings/课程.srt/cues").json()
+    cue = revised["cues"][0]
+    assert cue["start_ms"] == 2000 and cue["end_ms"] == 5000
+    assert cue["original"] == "我们来看反馈系统" and cue["excerpt"] == edit["text"]
+    assert revised["digest"] != cues["digest"]
+    assert client.post("recordings/课程.srt/correct", json=edit).status_code == 422
     assert client.get("recordings/课程.srt/media").status_code == 404
     assert client.post("subtitles", files={"file": ("坏字幕.srt", b"no time")}).status_code == 422
     monkeypatch.setattr(material_retrieval, "build_index", lambda: (3, 2))
@@ -91,3 +99,15 @@ def test_evaluation_import_is_idempotent_and_review_checks_revision(client):
     assert client.post("evaluations/q-1/review", json=review).status_code == 422
     metrics = client.get("evaluations", params={"group": identity, "mode": "model"}).json()["metrics"]
     assert (metrics["hits"], metrics["reviewed"], metrics["mean_complete_ms"]) == (1, 1, 420)
+    assert client.get("evaluations").json()["answer_quality"]["unassessed"] == 1
+    checked = {**review, "revision": 1, "correctness": "partial", "comment": "漏写条件。"}
+    url = "evaluations/q-1/review"
+    assert client.post(url, json={**checked, "judgement": "abstained"}).status_code == 422
+    assert client.post(url, json={**checked, "correctness": "auto"}).status_code == 422
+    assert client.post(url, json=checked).is_success
+    assert client.post(url, json={**review,"revision": 2}).is_success
+    view = client.get("evaluations").json()
+    assert view["answer_quality"] == {"correct":0, "partial":1, "incorrect":0, "assessed":1, "unassessed":0}
+    assert view["rows"][0]["review"]["comment"] == "漏写条件。"
+    assert client.post(url, json={**review, "revision":3, "judgement":"abstained"}).is_success
+    assert client.get("evaluations").json()["answer_quality"]["assessed"] == 0

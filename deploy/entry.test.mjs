@@ -187,3 +187,14 @@ test('readiness requires a role-specific authentication challenge on both public
   assert.equal(await protectedEndpoints('https://fixture.example', replies('Vercel')), false);
   assert.equal(await protectedEndpoints('https://fixture.example', replies('teacher', 200)), false);
 });
+test('the short model is limited to the existing DashScope classroom account', () => {
+  const settings = { ...env, DASHSCOPE_API_KEY: 'inert-fixture', LOGIC_MODEL: 'qwen-max', VISION_MODEL:'fixture-vision' };
+  const config = extra => sandboxConfig({...settings, ...extra}).appEnv;
+  assert.equal(config({}).COURSE_SHORT_ANSWERS, '1');
+  assert.equal(config({}).VISION_MODEL, 'fixture-vision');
+  assert.equal(config({}).LOGIC_MODEL, 'qwen-max');
+  assert.equal(config({COURSE_SHORT_ANSWERS:'0'}).COURSE_SHORT_ANSWERS, undefined);
+  assert.equal(config({LOGIC_MODEL:'configured-other-model'}).COURSE_SHORT_ANSWERS, undefined);
+  assert.equal(config({DASHSCOPE_API_KEY:undefined}).COURSE_SHORT_ANSWERS, undefined);
+  assert.equal(config({OPENAI_BASE_URL:'https://other.example/v1', COURSE_SHORT_ANSWERS:'1'}).COURSE_SHORT_ANSWERS, undefined);
+});

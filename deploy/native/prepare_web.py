@@ -17,6 +17,11 @@ def prepare(role):
     src = ROOT / "deploy/native"
     role_dir = public / role
     shutil.copytree(src / role, role_dir)
+    if role == "teacher":
+        # Use the same math engine for teacher review without shipping the student app.
+        (role_dir / "vendor").mkdir()
+        for name in ("katex.min.js", "katex.LICENSE.txt"):
+            shutil.copyfile(src / "student/vendor" / name, role_dir / "vendor" / name)
     index = role_dir / "index.html"
     contents = index.read_text(encoding="utf-8")
     if "<head>" not in contents:
@@ -35,7 +40,7 @@ def prepare(role):
         contents = contents.replace(link, f'<style>{css.read_text(encoding="utf-8")}</style>')
     # The static role modules all share the connection client. Discover these
     # dependencies from the HTML instead of waiting for nested imports over the network.
-    modules = ["/course-client.js", "/quick-find.js", *(f"/{role}/{p.name}" for p in sorted(role_dir.glob("*.js")) if p.stem != role)]
+    modules = ["/course-client.js", "/course-math.js", "/quick-find.js", *(f"/{role}/{p.name}" for p in sorted(role_dir.glob("*.js")) if p.stem != role)]
     preload = "".join(f'<link rel="modulepreload" href="{path}">' for path in modules)
     # Navigation must accept a click even before the first module arrives.
     startup = (src / "startup.js").read_text(encoding="utf-8")
@@ -45,7 +50,7 @@ def prepare(role):
     shell = (src / "course-shell.js").read_text(encoding="utf-8")
     contents = contents.replace('<script src="/course-shell.js"></script>', f"<script>{shell}</script>")
     index.write_text(contents.replace("<head>", head, 1), encoding="utf-8")
-    for shared in ("course-client.js", "quick-find.js"):
+    for shared in ("course-client.js", "course-math.js", "quick-find.js"):
         shutil.copyfile(src / shared, public / shared)
     shutil.copyfile(src / "course-mark.svg", public / "course-mark.svg")
     paths = ["/", "/" + role, "/" + role + "/"]

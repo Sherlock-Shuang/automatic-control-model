@@ -28,7 +28,8 @@ def measure(args, empty_db):
     sys.path.insert(0, str(args.code.resolve()))
     os.environ.update(COURSE_ANSWER_MODE=args.mode, COURSE_LIBRARY_ORIGIN="",
                       COURSE_TRANSCRIPTS_DIR=str(args.transcripts.resolve()),
-                      COURSE_MATERIALS_DATABASE=str(empty_db), HF_HUB_OFFLINE="1",
+                      COURSE_MATERIALS_DATABASE=str(empty_db), COURSE_GUIDES_DATABASE=str(empty_db.with_name("no-guides.sqlite")),
+                      HF_HUB_OFFLINE="1",
                       CHROMA_DB_PATH=str(args.vector_dir.resolve()), EMBEDDING_LOCAL_FILES_ONLY="true",
                       TRANSFORMERS_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1", ANONYMIZED_TELEMETRY="false",
                       LANGSMITH_TRACING="false", LANGSMITH_TRACING_V2="false",
@@ -76,6 +77,8 @@ def measure(args, empty_db):
         calls_before = len(vector_calls)
         answer = next(e["answer"] for e in course_answer.answer_events(case["question"], [], components=components)
                       if e["type"] == "result")
+        if answer.get("guide") or answer.get("calculated"):
+            raise RuntimeError("This probe uses a guide or calculator, not open retrieval: " + case["id"])
         if answer.get("error") or False in vector_calls or (args.mode == "model" and answer.get("extractive")):
             raise RuntimeError("Retrieval failed on " + case["id"])
         hits = []

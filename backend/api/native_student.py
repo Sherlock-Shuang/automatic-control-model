@@ -1,5 +1,6 @@
 """Student HTTP operations for the classroom web client."""
 import json
+from itertools import chain
 import mimetypes
 import os
 from pathlib import Path
@@ -12,17 +13,18 @@ from fastapi import APIRouter, Body, File, Form, HTTPException, Query, UploadFil
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from backend.api import learner_feedback
-from backend.services import course_answer, course_sources as book, remote_library as library
+from backend.api import classroom_pilot, learner_feedback
+from backend.services import course_answer, course_sources as book, remote_library as library, study_topics
 from backend.services.course_chat import CourseChatStore
 from backend.services.course_images import MAX_IMAGE_BYTES, prepare_image, read_question_image
 from backend.services.course_notebook import CourseNotebook, answer_note, export_markdown, source_note
-from backend.services.course_video import archived_review_segments, resolve_video_file, simplified
+from backend.services.course_video import archived_review_segments, resolve_video_file, simplified, _passages
 from backend.services.provider_errors import provider_error_hint
 from frontend.math_rendering import renderable_math
 
 router = APIRouter(prefix="/student")
 router.include_router(learner_feedback.router)
+router.include_router(classroom_pilot.student)
 
 
 def history(token):
@@ -33,7 +35,11 @@ def history(token):
 
 
 @router.post("/chats", status_code=201)
-def create_chat():
+def create_chat(first: bool = Form(False), question: str = Form(default="", max_length=8000),
+                image: UploadFile | None = File(default=None),
+                reference: str | None = Form(default=None, max_length=1500)):
+    if first:
+        return _answer_response(None, question, image, reference)
     return {"token": CourseChatStore().create_chat()}
 
 
@@ -75,6 +81,9 @@ def _page_source(number):
 
 
 def _recording(name, digest):
+    if not library.enabled():
+        from backend.services.course_video import _cited_recording
+        return _cited_recording({"transcript": name, "digest": digest})
     return next((r for r in library.course_recordings() if r.name == name and r.digest == digest), None)
 
 
@@ -95,8 +104,9 @@ def _reference(ref, previous):
             return found
     elif ref.get("kind") == "video":
         recording = _recording(ref.get("transcript"), ref.get("digest"))
-        if recording:
-            for cue in recording.cues:
+        if recording and recording.cues:
+            # Retrieval can merge adjacent cues. Rebuild those exact ranges on the server too.
+            for cue in chain(recording.cues, _passages(recording.cues)):
                 if (cue.start, cue.end) == (ref.get("start_ms"), ref.get("end_ms")):
                     return recording.source(cue)
     elif "page" in ref:
@@ -127,7 +137,11 @@ def _line(event):
 @router.post("/chats/{token}/answer")
 def answer(token: str, question: str = Form(default="", max_length=8000), image: UploadFile | None = File(default=None),
            reference: str | None = Form(default=None, max_length=1500)):
-    previous = history(token)
+    return _answer_response(token, question, image, reference)
+
+
+def _answer_response(token, question, image, reference):
+    previous = history(token) if token else []
     question = question.strip() or ("请帮我分析这道题。" if image else "")
     if not question:
         raise HTTPException(422, "请先写下问题或添加题图。")
@@ -143,6 +157,11 @@ def answer(token: str, question: str = Form(default="", max_length=8000), image:
             uploaded = prepare_image(image.filename or "题图", image.file.read(MAX_IMAGE_BYTES + 1))
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
+
+    headers = {"Cache-Control": "private, no-store", "X-Accel-Buffering": "no"}
+    if not token:
+        token = CourseChatStore().create_chat()
+        headers["X-Course-Chat"] = token
 
     def events():
         started = monotonic()
@@ -165,9 +184,13 @@ def answer(token: str, question: str = Form(default="", max_length=8000), image:
                     result["reading_source"] = attached
                 result["measurement"] = {"id": uuid4().hex, "elapsed_ms": round((monotonic() - started) * 1000),
                                          "status": "error" if result.get("error") else "ok",
-                                         "mode": "calculated" if result.get("calculated") else
+                                         "mode": "teacher" if result.get("teacher_guide") else
+                                         "guide" if result.get("guide") else
+                                         "calculated" if result.get("calculated") else
                                          "local" if os.getenv("COURSE_ANSWER_MODE") == "local" else
                                          "fallback" if result.get("extractive") else "model"}
+                if result["measurement"]["mode"] == "model" and result.get("model_route"):
+                    result["measurement"]["model_route"] = result["model_route"]
                 if result.get("show_review_times"):
                     result["review_times"] = (archived_review_segments() or {}).get("recommendations", [])
                 try:
@@ -177,8 +200,15 @@ def answer(token: str, question: str = Form(default="", max_length=8000), image:
                     return
                 result["content"] = renderable_math(result["content"])
             yield _line(event)
-    return StreamingResponse(events(), media_type="application/x-ndjson",
-                             headers={"Cache-Control": "private, no-store", "X-Accel-Buffering": "no"})
+    return StreamingResponse(events(), media_type="application/x-ndjson", headers=headers)
+
+
+@router.get("/topics/{topic_id}/resources")
+def topic_resources(topic_id: str):
+    topic = study_topics.topics().get(topic_id)
+    if not topic:
+        raise HTTPException(404, "找不到这个知识点。")
+    return study_topics.resources(topic)
 
 
 @router.get("/book")

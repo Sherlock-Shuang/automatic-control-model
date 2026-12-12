@@ -30,7 +30,7 @@ def evaluation_page(handle):
             return route.fulfill(path=file) if file.is_file() else route.fulfill(status=404)
         if route.request.method == "OPTIONS":
             return route.fulfill(status=204, headers=headers)
-        if "/evaluations" in url.path:
+        if "/evaluations" in url.path or "/guides" in url.path:
             return handle(route, url, headers)
         if url.path.endswith("/grading/tasks"):
             return route.fulfill(headers=headers, json={"tasks": []})
@@ -144,3 +144,93 @@ def test_evaluation_imports_selected_files_as_one_batch(tmp_path):
         assert uploads == [group] and store.groups() == {group: "第三讲.json"} and store.rows() == saved
         assert page.locator("#metrics").inner_text() == summary
         assert page.get_by_label("选择问答").input_value() == selection
+
+def test_independent_answer_check_renders_math_and_exports(tmp_path):
+    from backend.services.course_evaluation import CORRECTNESS, answer_quality
+    sample = {"id":"answer-1","question":"峰值时间 $t_p$？","answer":r"$t_p=\pi/\omega_n$ [S1]",
+              "status":"ok","mode":"model","elapsed_ms":980,
+              "sources":[{"page":69,"excerpt":r"$$t_p=\frac{\pi}{\omega_d}$$"}]}
+    store = EvaluationStore(tmp_path/"pilot.sqlite3")
+    store.import_file(json.dumps({"schema":SCHEMA,"samples":[sample]}).encode(), "练习.json")
+
+    def serve(route, url, headers):
+        if route.request.method=="POST":
+            store.review("answer-1",**route.request.post_data_json)
+            return route.fulfill(headers=headers,json={"saved":True})
+        rows=store.rows()
+        return route.fulfill(headers=headers, json={"rows":rows,"metrics":metrics(rows),
+            "groups":{},"modes":MODES,"judgements":JUDGEMENTS,"correctness":CORRECTNESS,
+            "answer_quality":answer_quality(rows)})
+
+    with evaluation_page(serve) as page:
+        page.locator("#sample-review h3 math").first.wait_for()
+        assert page.locator("#sample-review math").count()>=3
+        page.get_by_label("回答是否有据").select_option("abstained")
+        quality=page.get_by_label("对照参考解法判正误")
+        assert quality.is_disabled()
+        page.get_by_label("回答是否有据").select_option("hallucinated")
+        page.locator("#sample-review label select").first.select_option("yes")
+        quality.select_option("incorrect")
+        page.get_by_label("核对说明").fill("应使用阻尼振荡频率")
+        page.get_by_role("button",name="保存本题评价").click()
+        page.locator(".eval-quality",has_text="错误 1 道").wait_for()
+        assert store.rows()[0]["review"]["comment"]=="应使用阻尼振荡频率"
+        assert page.locator(".eval-grid .eval-value").first.inner_text()=="100%"
+        with page.expect_download() as download:
+            page.get_by_role("button",name="下载评测小结").click()
+        out = tmp_path/"accuracy.md"
+        download.value.save_as(out)
+        assert "答案正确率　0%" in out.read_text("utf8")
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_curated_teacher_explanation_is_previewed_before_publishing(width):
+    import os
+    writes = []
+    item = {"id": "peak", "title": "峰值时间", "section": "3.1.3", "question": "怎样求峰值时间？",
+            "page": 69, "excerpt": r"教材公式 $$t_p=\pi/\omega_d$$", "version": "", "evidence": "c"*64,
+            "answer": "这是供教师核对的草稿。", "base": "这是供教师核对的草稿。", "state": "draft", "aliases": []}
+    version = "1"*32
+
+    def serve(route, url, headers):
+        path = url.path.rsplit("/", 1)[-1]
+        if path == "evaluations":
+            return route.fulfill(headers=headers, json={"rows": [], "metrics": metrics([]),
+                "groups": {}, "modes": MODES, "judgements": JUDGEMENTS})
+        if path == "guides":
+            return route.fulfill(headers=headers, json=[item, {**item,"id":"damping","title":"阻尼比"}])
+        incoming = route.request.post_data_json
+        writes.append(incoming)
+        if path == "withdraw":
+            assert incoming == {"version": version}
+            return route.fulfill(headers=headers, json=item)
+        assert path == "peak" and incoming["confirmed"] and incoming["evidence"] == "c"*64
+        return route.fulfill(headers=headers, json={**item, **incoming, "version": version, "state":"active"})
+
+    with evaluation_page(serve) as p:
+        p.set_viewport_size({"width":width, "height":880})
+        p.get_by_text("核对并发布教师讲解", exact=True).click()
+        text = r"标准欠阻尼二阶系统，先取 $\omega_d$，再算 $t_p=\pi/\omega_d$。"
+        answer = p.get_by_label("教师讲解",exact=True)
+        assert answer.input_value() == item["base"]
+        answer.fill(text)
+        p.get_by_label("相同问题的其他问法",exact=False).fill("怎样计算第一次达到峰值的时间？")
+        picker = p.get_by_label("选择要核对的知识点")
+        picker.select_option("damping")
+        picker.select_option("peak")
+        assert answer.input_value() == text
+        p.get_by_role("button", name="预览讲解").click()
+        p.locator(".guide-preview math").first.wait_for()
+        assert not writes
+        assert p.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
+        if os.getenv("PILOT_SCREENSHOTS"):
+            p.locator("#teacher-guides").screenshot(path=Path(os.environ["PILOT_SCREENSHOTS"])/f"guide-editor-{width}.png")
+        answer.fill(text+"请注意单位。")
+        assert p.get_by_role("button",name="已核对，发布给学生").count() == 0
+        p.get_by_role("button",name="预览讲解").click()
+        p.get_by_role("button",name="已核对，发布给学生").click()
+        p.get_by_role("button",name="撤下讲解").wait_for()
+        assert len(writes) == 1 and writes[0]["answer"].endswith("单位。")
+        p.once("dialog",lambda d:d.accept())
+        p.get_by_role("button",name="撤下讲解").click()
+        p.locator("#guide-editor .guide-state",has_text="已撤下").wait_for()
+        assert len(writes) == 2 and answer.input_value() == item["base"]

@@ -7,8 +7,10 @@ import { bookSearch } from './book-search.js';
 import { observeAnswer } from './answer-timing.js';
 import { mountControlLab, previewStep } from './control-lab.js';
 import {reviewButton, mountReview, reviewCounts} from './review-cards.js';
+import {curriculum, mountMap} from './study-map.js';
+import {openPilot} from './pilot.js';
 
-const titles = {chat:'课程答疑',library:'课程资料',experiment:'控制实验',notes:'学习笔记',review:'复习卡',feedback:'课堂反馈'};
+const titles = {chat:'课程答疑',library:'课程资料',map:'学习地图',experiment:'控制实验',notes:'学习笔记',review:'复习卡',feedback:'课堂反馈'};
 const initial = new URLSearchParams(location.search);
 let token = initial.get('chat'), messages = [], view = 'chat', busy = false, attached, loading = false;
 let recents = readHistory(), epoch = 0, toastImageUrls = [];
@@ -32,7 +34,7 @@ function onQuestionEdited() {
         ($('#question').value.trim().length < 3 && !$('#question-image').files.length)) return;
     attemptedWarmup = true;
     prepareQuestionConnection();
-  }, 1000);
+  }, 220);
 }
 function updateSend() {
   const send = $('#send');
@@ -70,16 +72,24 @@ function setUrl() {
   history.replaceState(null,'',url);
   $('#copy-chat').hidden = !token || view !== 'chat';
 }
-async function ensureChat() {
+async function ensureChat(firstPayload) {
   if (!token) {
-    pendingChat ??= api('/chats','POST').then(result=>{
+    if (pendingChat) { await pendingChat; return; }
+    if (firstPayload) firstPayload.set('first','true');
+    let stream;
+    pendingChat=response('/chats',{method:'POST',body:firstPayload}).then(async reply=>{
+      // Older workers create an empty chat. Only those need another request for the first question.
+      const streaming=reply.headers.get('Content-Type')?.startsWith('application/x-ndjson');
+      const id=streaming ? reply.headers.get('X-Course-Chat') : (await reply.json()).token;
+      if (!id) throw Error('新对话没有连接成功，请再试一次。');
+      if (streaming) stream=reply;
       // A new follow-up may already have been typed while the conversation was being created.
       if (loadValue(draftKey(null), '') === $('#question').value) saveValue(draftKey(null), null);
-      token=result.token;saveDraft();setUrl();remember();return token;
+      token=id;saveDraft();setUrl();remember();
     }).finally(()=>{pendingChat=null;});
-    return pendingChat;
+    await pendingChat;
+    return stream;
   }
-  return token;
 }
 async function openChat(next) {
   if (busy) { notice('等这次回答完成后再切换对话。'); return; }
@@ -160,8 +170,13 @@ function setStudyMode(mode, focus = false) {
 }
 $('#mode-ask').onclick = () => setStudyMode('ask', true);
 $('#mode-search').onclick = () => setStudyMode('search', true);
-function askExample(q) {
+function askExample(q, preserve=false) {
   const field = $('#question');
+  if (preserve && field.value.trim()) {
+    if (!field.value.trimEnd().endsWith(q)) field.value=field.value.trimEnd()+'\n'+q;
+    field.setSelectionRange(field.value.length,field.value.length);
+    saveDraft();updateSend();field.focus();onQuestionEdited();return;
+  }
   const previousSample = [...document.querySelectorAll('[data-question]')].some(item=>item.dataset.question===field.value);
   if (!field.value || previousSample) field.value=q;
   else if (field.selectionStart!==field.selectionEnd) field.setRangeText(q,field.selectionStart,field.selectionEnd,'end');
@@ -191,6 +206,8 @@ function assistantLabel(target, extractive) {
 }
 function assistant(container, data, turn) {
   const label=el('div');assistantLabel(label,data.extractive);container.replaceChildren(label);
+  if (data.guide) label.lastChild.textContent=data.teacher_guide?'教师讲解':'课程知识点讲解';
+  if (data.calculated) label.lastChild.textContent='公式计算';
   const content=el('div',null,'answer-body');
   rich(content,data.content,data.sources || [], s=>library.open(s,turn));container.append(content);
   if(data.error)container.append(el('p',data.image_error || data.error_hint || '回答暂未完成，可以重新提问。','hint'));
@@ -210,6 +227,16 @@ function assistant(container, data, turn) {
       more.append(el('summary','相关资料（'+extra.childElementCount+'）'),extra);
       container.append(more);
     }
+  }
+  if (data.topic_ids?.length) {
+    const related=el('div',null,'study-from-answer');
+    container.append(related);
+    curriculum().then(({byId}) => {
+      if (!related.isConnected) return;
+      const matches=data.topic_ids.map(id => byId.get(id)).filter(Boolean);
+      if (matches.length) related.append(el('span','相关自测'));
+      for (const t of matches) related.append(button(t.title+' ↗',()=>show('map',t.id)));
+    }).catch(()=>related.remove());
   }
   if(data.show_review_times && Array.isArray(data.review_times) && data.review_times.length) {
     for(const [name, interval] of data.review_times) container.append(el('p', name + ' · 约 ' + interval, 'hint'));
@@ -237,7 +264,7 @@ function assistant(container, data, turn) {
       const timing = data.browser_timing || loadValue('timing.' + data.measurement.id);
       if (timing) sample.browser_timing = timing;
       const json=JSON.stringify({schema:'course.qa-evaluation.v1',samples:[sample]},null,2)
-        .replace(/([?&](?:amp;)?(?:chat|feedback_manage)=)[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g,'$1…');
+        .replace(/([?#&](?:amp;)?(?:chat|feedback_manage|pilot_manage|invite)=)[A-Za-z0-9_.-]+/g,'$1…');
       download(new Blob([json],{type:'application/json'}),'课程问答评测.json');
     }));
     const fork = button('从这里继续',async()=>{ const r=await api(chatPath('/fork'),'POST',{turn});await openChat(r.token); });
@@ -318,6 +345,7 @@ async function send(e) {
   if(!q){field.focus();return;}
   if(image?.size>20*1024*1024){notice('请选择 20 MB 以内的题图。');return;}
   const timing = observeAnswer(); activeTiming = timing;
+  clearTimeout(warmupTimer); warmupTimer=undefined; attemptedWarmup=false;
   const old=attached, draft=field.value, before=messages.length;
   busy=true;$('#chat-view').classList.remove('is-empty');
   field.placeholder='继续提问…';
@@ -334,9 +362,8 @@ async function send(e) {
   const paint=streamRenderer(text);
   let frame, current='', saved=false;
   try {
-    await ensureChat();
     const payload=new FormData();payload.set('question',q);if(image)payload.set('image',image);if(old)payload.set('reference',JSON.stringify(old.ref));
-    const result=await response(chatPath('/answer'),{method:'POST',body:payload});
+    const result=await ensureChat(payload) || await response(chatPath('/answer'),{method:'POST',body:payload});
     await consume(result.body,event=>{
       if(event.type==='status'){
         const follow=latestInView();
@@ -421,15 +448,36 @@ async function renderNotes(target) {
     wrap.append(title,excerpt,comment,actions);target.append(wrap);
   }
 }
-function feedback(target) {
+function feedback(target, topic) {
   const form=el('form',null,'row'), code=el('input'), output=el('div');
-  code.placeholder='请输入老师提供的课堂码';code.setAttribute('aria-label','课堂码');code.required=true;code.maxLength=30;code.value=initial.get('feedback') || loadValue('class','');
+  code.placeholder='请输入老师提供的课堂码或试点码';code.setAttribute('aria-label','课堂码');code.required=true;code.maxLength=30;
+  code.value=initial.get('feedback') || (!topic && initial.get('pilot')) || loadValue('class','');
   form.append(code,el('button','进入课堂'));target.append(form,output);
+  const pilot=loadValue('pilot.last','');
+  const tip=el('div',null,'pilot-entry');
+  tip.append(el('span','用课堂码给老师反馈，用 P- 开头的试点码参加前后测。','hint'));
+  if(pilot && !topic)tip.append(button('回到试点 '+pilot,()=>openPilot(pilot,id=>show('map',id))));
+  target.append(tip);
   form.onsubmit=e=>{e.preventDefault();run(async()=>{
-    const value=code.value.trim().toUpperCase();const path='/feedback/'+encodeURIComponent(value);
+    const value=code.value.trim().toUpperCase().replace(/[\s－—–-]+/g,'-');
+    if(/^P-/.test(value)) {
+      initial.delete('pilot');
+      const url=new URL(location.href);url.searchParams.delete('pilot');history.replaceState(null,'',url);
+      return openPilot(value,id=>show('map',id));
+    }
+    const path='/feedback/'+encodeURIComponent(value);
     output.replaceChildren();const lesson=await api(path);if(!lesson){output.append(el('p','找不到这节课堂，请核对课堂码。'));return;}
     saveValue('class',value);output.append(el('h2',lesson.title));
-    if(lesson.announcement)output.append(el('p',[lesson.action,lesson.announcement].filter(Boolean).join(' · '),'cue'));
+    if(lesson.announcement) {
+      const update=el('div',null,'cue');
+      update.append(el('p',[lesson.action,lesson.announcement].filter(Boolean).join(' · ')));
+      output.append(update);
+      const title=lesson.announcement.match(/「([^」]+)」/)?.[1];
+      if(title)curriculum().then(({topics})=>{
+        const match=topics.find(t=>t.title===title);
+        if(match&&update.isConnected)update.append(button('去练「'+title+'」',()=>show('map',match.id)));
+      }).catch(()=>{});
+    }
     if(lesson.closed){output.append(el('p','这节课已结束反馈。','hint'));return;}
     const edit=el('form',null,'card');const select=(label,options)=>{const l=el('label',label),s=el('select',null,'field');
       for(const o of options)s.append(el('option',o));l.append(s);edit.append(l);return s;};
@@ -441,23 +489,41 @@ function feedback(target) {
       preview=el('div',null,'cue'), locationField=el('input',null,'field');
     locationField.maxLength=180;locationField.placeholder='教材页码、视频时间或课件位置（选填）';
     locationField.setAttribute('aria-label','反馈对应的课程位置');edit.append(locationField);
-    const excerpts=[];
-    const clean=v=>String(v || '').replace(/([?&](?:chat|feedback_manage)=)[A-Za-z0-9_-]+/g,'$1…').slice(0,1200);
+    if (topic) {
+      level.value='想再看一个例题';
+      locationField.value='知识点 '+topic.section+' '+topic.title+' · 教材 PDF 第 '+topic.page+' 页';
+    }
+    const excerpts=[], candidates=[];
+    const clean=v=>String(v || '').replace(/([?#&](?:amp;)?(?:chat|feedback_manage|pilot_manage|invite)=)[A-Za-z0-9_.-]+/g,'$1…').slice(0,1200);
     for(let i=1;i<messages.length;i+=2){
       if(messages[i].role!=='assistant' || messages[i].error || !messages[i].content)continue;
       const opt=el('option',messages[i-1].content.slice(0,65));opt.value=excerpts.length;
-      excerpts.push([clean(messages[i-1].content),clean(messages[i].content)]);choice.append(opt);
+      const q=messages[i-1].content, a=messages[i], measure=a.measurement;
+      excerpts.push([clean(q),clean(a.content)]);choice.append(opt);
+      const eligible=token && measure?.status==='ok' && q===clean(q) && a.content===clean(a.content);
+      candidates.push(eligible?{consent:true,chat:token,turn:(i+1)/2,measurement:measure.id,
+        browser_timing:a.browser_timing || loadValue('timing.'+measure.id)}:null);
     }
     include.type='checkbox';choice.hidden=preview.hidden=true;choice.setAttribute('aria-label','选择附上的问答');
-    function showExample(){choice.hidden=preview.hidden=!include.checked;
+    const share=el('input'),consent=el('div',null,'sample-consent');
+    share.type='checkbox';consent.hidden=true;
+    const label=el('label','同意把这道题用于问答评测');label.prepend(share);
+    consent.append(label,el('p','老师结束收集后可导入这条问答、课程出处和耗时。不会附上题图、其他对话或聊天链接。请先确认正文没有个人信息。','hint'));
+    function showExample(){
+      choice.hidden=preview.hidden=!include.checked;
+      share.checked=false;consent.hidden=!include.checked||!candidates[Number(choice.value)];
       if(include.checked){const [q,a]=excerpts[Number(choice.value)];preview.textContent='提问：'+q+'\n回答：'+a;}}
     include.onchange=choice.onchange=showExample;option.prepend(include);
-    if(excerpts.length)edit.append(option,choice,preview);
+    if(excerpts.length)edit.append(option,choice,preview,consent);
+    const received=el('p',null,'hint');received.setAttribute('role','status');edit.append(received);
     const submit=el('button','提交反馈','primary');edit.append(submit);output.append(edit);
     edit.onsubmit=evt=>{evt.preventDefault();run(async()=>{submit.disabled=true;try{
       const k='feedback.'+value;let receipt=loadValue(k,null);if(!receipt){receipt=crypto.randomUUID();saveValue(k,receipt);}
+      const evaluation=include.checked&&share.checked?candidates[Number(choice.value)]:null;
       await api(path,'POST',{receipt,level:level.value,rating:rating.value,note:note.value,location:locationField.value,
-        example:include.checked?excerpts[Number(choice.value)]:null});notice('课堂反馈已提交。');
+        example:include.checked?excerpts[Number(choice.value)]:null,evaluation});notice('课堂反馈已提交。');
+      received.textContent=evaluation?'已同意本题评测。结束收集前，取消勾选并再次提交就能撤回授权。':
+        '本次反馈未授权用于问答评测。结束收集前可以再次提交，更新这份反馈。';
     } finally{submit.disabled=false;}});};
   });};
   if(code.value)form.requestSubmit();
@@ -472,7 +538,10 @@ function updateReviewCount() {
 updateReviewCount();
 window.addEventListener('review-counts-change', updateReviewCount);
 window.addEventListener('focus', updateReviewCount);
-async function show(next, libraryType='教材') {
+async function show(next, argument) {
+  if (view==='map' && next!=='map' && initial.has('topic')) {
+    const url=new URL(location.href); url.searchParams.delete('topic'); history.replaceState(null,'',url);
+  }
   if (view === 'experiment' && next !== 'experiment') {
     const url = new URL(location.href);
     if (url.searchParams.has('lab')) {
@@ -494,7 +563,12 @@ async function show(next, libraryType='教材') {
   const page=el('div');space.replaceChildren(page);
   window.scrollTo(0,0);
   try {
-    if (next === 'library') await library.library(page, libraryType);
+    if (next === 'library') await library.library(page, argument || '教材');
+    else if (next === 'map') await mountMap(page,argument,{
+      open:s=>library.open(s),
+      ask:async q => {setStudyMode('ask'); await show('chat'); askExample(q,true);},
+      lab:()=>show('experiment'), feedback:t=>show('feedback',t)
+    });
     else if (next === 'experiment') {
       mountControlLab(page, async question => {
         setStudyMode('ask');
@@ -519,9 +593,9 @@ async function show(next, libraryType='教材') {
         openSource:source => library.open(source)
       });
     } else if (next === 'notes') await renderNotes(page);
-    else feedback(page);
+    else feedback(page,argument);
   }
-  catch (e){page.replaceChildren(el('p',e.message,'hint'),button('重试',()=>show(next,libraryType)));}
+  catch (e){page.replaceChildren(el('p',e.message,'hint'),button('重试',()=>show(next,argument)));}
 }
 for(const n of document.querySelectorAll('[data-view]'))n.onclick=()=>run(()=>show(n.dataset.view));
 for(const sample of document.querySelectorAll('[data-question]')) {
@@ -599,5 +673,6 @@ const opening=openChat(token || null);
 if(earlyTab) void run(()=>show(earlyTab));
 await opening;
 updateSend();
-if(!earlyTab && view==='chat' && initial.has('feedback'))await show('feedback');
+if(!earlyTab && view==='chat' && (initial.has('feedback') || initial.has('pilot')))await show('feedback');
+else if(!earlyTab && view==='chat' && initial.has('topic') && !initial.has('chat'))await show('map',initial.get('topic'));
 else if(!earlyTab && view==='chat' && initial.get('lab')==='step' && !initial.has('chat'))await show('experiment');

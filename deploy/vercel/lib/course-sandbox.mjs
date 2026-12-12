@@ -33,6 +33,14 @@ export function sandboxConfig(env) {
     throw stopped('sandbox-settings');
   }
   const appEnv = Object.fromEntries(settings.filter(key => env[key]).map(key => [key, env[key]]));
+  // Do not change the user's configured vision, grading or detailed answer models.
+  const originalEndpoint = !env.OPENAI_BASE_URL ||
+    /^https:\/\/dashscope\.aliyuncs\.com\/compatible-mode\/v1\/?$/.test(env.OPENAI_BASE_URL);
+  if (originalEndpoint && env.DASHSCOPE_API_KEY &&
+      (env.COURSE_SHORT_ANSWERS === '1' ||
+       (env.COURSE_SHORT_ANSWERS === undefined && ['qwen-long','qwen-max'].includes(env.LOGIC_MODEL || 'qwen-long')))) {
+    appEnv.COURSE_SHORT_ANSWERS = '1';
+  }
   if (env.COURSE_NATIVE_TEACHER_ORIGIN) {
     appEnv.COURSE_QUEUE_SECRET = createHmac('sha256', appEnv.COURSE_TEACHER_PASSWORD_HASH)
       .update('course/grading-queue/v1').digest('hex');

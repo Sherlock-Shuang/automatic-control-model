@@ -4,6 +4,7 @@ from contextlib import closing
 import csv
 from hashlib import sha256
 from io import StringIO
+import json
 import os
 from pathlib import Path
 import re
@@ -41,7 +42,7 @@ def _key(token):
 def question_example(question, answer):
     """Only the text explicitly selected for review, in exactly the form shown to the student."""
     def excerpt(value):
-        clean = re.sub(r"([?&](?:chat|feedback_manage)=)[A-Za-z0-9_-]+", r"\1…", value or "")
+        clean = re.sub(r"([?#&](?:amp;)?(?:chat|invite|feedback_manage|pilot_manage)=)[A-Za-z0-9_.-]+", r"\1…", value or "")
         return clean if len(clean) <= 1200 else clean[:1199] + "…"
     return excerpt(question), excerpt(answer)
 
@@ -70,6 +71,10 @@ class ClassroomFeedback:
                     response_id INTEGER PRIMARY KEY REFERENCES responses(id) ON DELETE CASCADE,
                     question TEXT NOT NULL, answer TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS shared_samples (
+                    response_id INTEGER PRIMARY KEY REFERENCES responses(id) ON DELETE CASCADE,
+                    sample TEXT NOT NULL
+                );
             """)
         except sqlite3.Error:
             db.close()
@@ -93,7 +98,7 @@ class ClassroomFeedback:
             row = db.execute(f"SELECT {PUBLIC_FIELDS} FROM lessons WHERE code=?", (code,)).fetchone()
             return dict(row) if row else None
 
-    def submit(self, code, receipt, level, rating="未评价", location="", note="", example=None):
+    def submit(self, code, receipt, level, rating="未评价", location="", note="", example=None, evaluation=None):
         if level not in LEVELS or rating not in RATINGS or len(note) > 500 or len(location) > 180:
             raise ValueError("请核对反馈选项，补充说明最多 500 字。")
         with closing(self._connect()) as db, db:
@@ -117,14 +122,41 @@ class ClassroomFeedback:
                 change = db.execute("DELETE FROM examples WHERE response_id=?", (response_id,))
             if change.rowcount:
                 db.execute("UPDATE responses SET reviewed=0 WHERE id=?", (response_id,))
+            # A replacement without the second, independent opt-in withdraws consent.
+            if evaluation is None:
+                db.execute("DELETE FROM shared_samples WHERE response_id=?", (response_id,))
+            elif example:
+                db.execute("INSERT OR REPLACE INTO shared_samples VALUES (?,?)",
+                           (response_id, json.dumps(evaluation, ensure_ascii=False, allow_nan=False)))
+            else:
+                raise ValueError("请先确认愿意分享的问答。")
+
+    def evaluation_batch(self, owner):
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN")
+            row = db.execute("SELECT title,code,closed FROM lessons WHERE owner=?", (_key(owner),)).fetchone()
+            if not row or not row["closed"]:
+                raise ValueError("请在收集结束后，再导入本轮自愿分享的问答。")
+            selected = db.execute("""SELECT sample FROM shared_samples s
+                JOIN responses r ON r.id=s.response_id WHERE r.lesson=? ORDER BY r.id""", (row["code"],))
+            samples = {}
+            for item in selected:
+                sample = json.loads(item[0])
+                samples.setdefault(sample["id"], sample)
+            if not samples:
+                raise ValueError("本轮没有学生授权用于评测的问答。")
+            title = row["title"].replace("/", "／").replace("\\", "＼")
+            return f"{title} · 自愿反馈 {row['code']}", list(samples.values())
 
     def results(self, owner):
         with closing(self._connect()) as db:
             row = db.execute(f"SELECT {PUBLIC_FIELDS} FROM lessons WHERE owner=?", (_key(owner),)).fetchone()
             if not row:
                 raise ValueError("没有找到这节课，请检查教师管理链接。")
-            responses = db.execute("SELECT id,level,rating,location,note,reviewed,question,answer FROM responses "
-                                   "LEFT JOIN examples ON examples.response_id=responses.id WHERE lesson=? "
+            responses = db.execute("SELECT id,level,rating,location,note,reviewed,question,answer,"
+                                   "shared_samples.response_id IS NOT NULL AS shared FROM responses "
+                                   "LEFT JOIN examples ON examples.response_id=responses.id "
+                                   "LEFT JOIN shared_samples ON shared_samples.response_id=responses.id WHERE lesson=? "
                                    "ORDER BY reviewed, id DESC", (row["code"],))
             return dict(row), [dict(entry) for entry in responses]
 

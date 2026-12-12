@@ -2,6 +2,7 @@
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer"><title>教师工作台 · 自动控制原理</title>
 <link rel="stylesheet" href="/course-fonts/fonts.css"><link rel="stylesheet" href="/course-theme.css">
+<link rel="stylesheet" href="./pilot.css">
 <link rel="stylesheet" href="./teacher.css"><link rel="stylesheet" href="./library.css"><link rel="stylesheet" href="./evaluation.css"><script type="module" src="./teacher.js"></script><link rel="icon" type="image/svg+xml" href="/course-mark.svg">
 </head>
 <body>
@@ -14,10 +15,12 @@
 <button type="button" data-tab="grading" aria-current="page"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7M8 8h4m-4 5h2m4.5-1 5.8-5.9a1.6 1.6 0 0 0-2.3-2.2l-5.8 5.8-.8 3.2z"/></svg><span>作业评阅</span></button>
 <button type="button" data-tab="library"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 6q-4.2-3.2-9-1v13q4.8-2.2 9 1 4.2-3.2 9-1V5q-4.8-2.2-9 1zm0 0v13"/></svg><span>课程资料</span></button>
 <button type="button" data-tab="feedback"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20.5 13.7a3.2 3.2 0 0 1-3.2 3.3h-7.2L5 20.5V17a3 3 0 0 1-2-3V7a3 3 0 0 1 3-3h11.5a3 3 0 0 1 3 3zM7 8.5h9m-9 4h5"/></svg><span>课堂反馈</span></button>
+<button type="button" data-tab="pilot"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 3h8m-6 0v6L4 18a2 2 0 0 0 2 3h12a2 2 0 0 0 2-3l-6-9V3M7 14h10"/></svg><span>课堂试点</span></button>
 <button type="button" data-tab="evaluation"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4v15.7h16M8 15v-4m4.5 4V6.5M17 15V9"/></svg><span>问答评测</span></button></nav>
 <div class="rail-foot"><span class="role-monogram" aria-hidden="true">教</span><span>教师工作台</span></div></aside>
 <main><header><h1 id="page-title">作业评阅</h1></header>
 <p id="status" role="status" aria-live="polite" hidden></p>
+<section id="pilot" aria-label="课堂试点" hidden></section>
 <section id="grading" aria-label="作业评阅">
 <div class="task-bar">
 <label for="tasks">当前作业</label>
@@ -98,6 +101,9 @@
 <article><div class="head"><h2>核对检索与回答</h2><button id="eval-refresh">刷新</button></div>
 <div class="eval-filters"><label>评测批次<select id="eval-group"></select></label><label>回答模式<select id="eval-mode"></select></label><label>前三条相关性的统计口径<select id="eval-basis"><option value="hit">按题 · 至少命中一条</option><option value="precision">按片段 · 前三条相关率</option></select></label></div><div id="metrics" aria-live="polite"></div>
 <label>选择问答<select id="sample-list"></select></label><div id="sample-review"></div>
-<div class="actions"><button id="eval-summary">下载评测小结</button><button id="eval-export">导出评测明细</button></div></article></section>
+<div class="actions"><button id="eval-summary">下载评测小结</button><button id="eval-export">导出评测明细</button></div></article>
+<article><details id="teacher-guides"><summary>核对并发布教师讲解</summary>
+<p class="hint">从课程草稿开始，按教材核对公式和适用条件。发布后，学生在学习地图或新对话中问到同一问题就能看到你的讲解。</p>
+<div id="guide-editor"></div></details></article></section>
 </main><script src="/course-shell.js"></script>
 </body></html>

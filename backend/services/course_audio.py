@@ -8,13 +8,11 @@ import os
 from pathlib import Path, PureWindowsPath
 import re
 import shutil
-import sqlite3
 import subprocess
 import tempfile
 from threading import Lock
-from contextlib import closing
 
-from backend.services.course_video import _directory, _parse, _safe_name, revision_path, save_transcript
+from backend.services.course_video import _directory, _parse, correct_cue, save_transcript
 
 
 DEMUXERS = {"mp3": "mp3", "wav": "wav", "flac": "flac", "m4a": "mov", "aac": "aac",
@@ -133,44 +131,3 @@ def import_audio(filename, data, progress=None):
                     raise
                 count = len(_parse(subtitle.name, subtitle.read_bytes()))
             return ImportedAudio(title, subtitle.name, count, False)
-
-
-def correct_cue(filename, digest, index, text):
-    """Keep the cited revision before atomically publishing a teacher's text-only correction."""
-    if not _safe_name(filename) or not re.fullmatch(r".+__asr_[a-f0-9]{16}\.json", filename):
-        raise ValueError("请选择通过录音转写导入的字幕。")
-    text = text.strip()
-    if not text or len(text) > 3000:
-        raise ValueError("每条字幕需包含 1 至 3000 字。")
-    root = _directory()
-    original = root / filename
-    with closing(sqlite3.connect(root / ".audio-edits.sqlite3", timeout=10)) as lock, lock:
-        lock.execute("BEGIN IMMEDIATE")
-        if original.is_symlink() or not original.is_file():
-            raise ValueError("原转写文件已不可用。")
-        data = original.read_bytes()
-        current_digest = hashlib.sha256(data).hexdigest()
-        if current_digest != digest:
-            raise ValueError("这份字幕刚被更新，请重新选择要校订的那一句。")
-        doc = json.loads(data)
-        segments = sorted(doc["segments"], key=lambda segment: segment["start"])
-        if type(index) is not int or not 0 <= index < len(segments):
-            raise ValueError("请重新选择要校订的字幕。")
-        if segments[index]["text"] == text:
-            return
-        segments[index]["text"] = text
-        revised = json.dumps(doc, ensure_ascii=False).encode()
-        _parse(filename, revised)
-        archived = revision_path(root, filename, current_digest)
-        archived.parent.mkdir(parents=True, exist_ok=True)
-        if not archived.exists():
-            os.link(original, archived)
-        tmp = None
-        try:
-            with tempfile.NamedTemporaryFile(dir=root, delete=False, suffix=".tmp") as out:
-                tmp = Path(out.name)
-                out.write(revised)
-            os.replace(tmp, original)
-        finally:
-            if tmp:
-                tmp.unlink(missing_ok=True)

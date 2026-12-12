@@ -308,3 +308,14 @@ audio { max-width: 100%; }
   #new-task span { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { button { transition: none; } }
+.class-topics { background:var(--work-wash); padding:18px 20px; border-radius:10px; margin-bottom:17px; }
+.class-topics h3,.class-topic p { margin:0; }
+.class-topic { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; padding:12px 0;
+  border-top:1px solid var(--source-line); }
+.class-topic:last-child { padding-bottom:0; }
+.class-topic button { color:var(--source-ink); }
+.course-math { min-width:0; max-width:100%; overflow-wrap:anywhere; }
+.course-math .katex { display:inline-block; max-width:100%; overflow-x:auto; vertical-align:middle; }
+.course-math .formula-block { display:block; text-align:center; overflow-x:auto; padding:.55rem 0; }
+.course-math math { white-space:normal; }
+.course-math .formula-block .katex { display:block; }

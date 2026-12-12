@@ -78,6 +78,80 @@ def asks_for_routh_table(question, check):
     return not re.search(r"[\w\u3400-\u9fff]", remainder.replace("0", ""))
 
 
+def step_comparison(question, formulas):
+    """Derive step-response trends only from verified, cited equations.
+
+    Accept one varying parameter and a known invariant. Treat the response
+    as a ratio, not an absolute peak. Leave other tasks to the full tutor.
+    """
+    text = _normalize(question)
+    if not formulas or len(text) > 90:
+        return ""
+    text = re.sub(r"(?:无阻尼)?(?:自然频率|自振频率)|(?:ω|\\omega)_\{?n\}?", "N", text)
+    text = re.sub(r"阻尼比|ζ|\\zeta", "Z", text)
+    text = re.sub(r"(?:首次)?峰值(?:时间|时刻)", "P", text)
+    text = re.sub(r"(?:最大)?(?:百分比)?(?:超调|超越)[量比]?", "M", text)
+    requested = [key for symbol, key in (("P", "peak"), ("M", "overshoot")) if symbol in text]
+    if not requested or any(key not in formulas for key in requested):
+        return ""
+    if not re.search(r"减小|增大|增加|减少|降低|提高|升高|变|反比|正比|影响|关系|倍|减半", text):
+        return ""
+    text = re.sub(r"标准|欠阻尼|二阶|系统|单位阶跃|输入|响应|初始静止|的", "", text)
+    fixed = set("".join(a + b for a,b in re.findall(
+        r"([NZ])(?:固定|不变|恒定|保持不变)|(?:固定|保持不变)([NZ])", text)))
+    # Only a positive frequency scale admits direct inversion. An increase
+    # by n times is different from an increase to n times.
+    factor = None
+    scale = re.search(r"N(?:翻倍|加倍|减半|(?:增大|增加|提高)一倍|"
+                      r"(?:变为|变成|增至|减至|改为)(?:原来)?(\d{1,3}(?:\.\d{1,3})?)倍)", text)
+    if scale:
+        factor = Fraction(scale[1]) if scale[1] else Fraction(1,2) if "减半" in scale[0] else Fraction(2)
+        text = text[:scale.start()] + "N改变" + text[scale.end():]
+        if factor <= 0 or fixed != {"Z"}:
+            return ""
+    # Unknown qualifiers, numerical exercises and extra instructions must not
+    # be silently discarded, even if they contain a recognized comparison.
+    rest = re.sub(r"请问|请|为什么|为何|怎样|如何|怎么|是否|是不是|有什么|什么|"
+                  r"保持不变|保持|不变|固定|恒定|减小|增大|增加|减少|降低|提高|升高|变大|变小|"
+                  r"成反比|成正比|影响|变化|改变|变|关系|通常|分别|如果|当|在|时|"
+                  r"与|及|和|则|会|是|吗|呢|了|对|有|[NZPM,。?、:]", "", text)
+    if rest or len(fixed) > 1 or text.count("N") > 1 or text.count("Z") > 1:
+        return ""
+    reason = ""
+    if fixed == {"Z"} and ("N" in text or requested == ["overshoot"]):
+        changes = []
+        if "peak" in requested:
+            peak = "峰值时间与无阻尼自然频率成反比"
+            if factor:
+                ratio = 1 / factor
+                direction = {Fraction(1): "保持不变", Fraction(1,2): "减半", Fraction(2): "加倍"}
+                peak = "峰值时间" + direction.get(ratio, "变为原来的 $" + str(ratio) + "$ 倍")
+            changes.append(peak)
+            reason += (r"阻尼比固定时，阻尼振荡频率 $\omega_d=\omega_n\sqrt{1-\zeta^2}$ "
+                       r"随自然频率等比例变化，第一次峰值出现在 $t_p=\pi/\omega_d$。")
+        if "overshoot" in requested:
+            changes.append("最大超调比不变")
+            reason += r"超调比的表达式只含阻尼比 $\zeta$。"
+        conclusion = "，".join(changes)
+    elif "Z" in text and (fixed == {"N"} or (not fixed and "N" not in text and requested == ["overshoot"])):
+        changes = []
+        decreasing = bool(re.search(r"(?:降低|减小|减少)Z|Z(?:降低|减小|变小|减少)", text))
+        if "peak" in requested:
+            changes.append("峰值时间变短" if decreasing else "峰值时间变长")
+            reason += "自然频率不变时，阻尼比越大，阻尼振荡频率越低，第一次峰值就来得越晚。"
+        if "overshoot" in requested:
+            changes.append("最大超调比增大" if decreasing else "最大超调比减小")
+            if fixed == {"N"}:
+                reason += "自然频率固定时，阻尼比越大，振荡衰减越快，第一次峰值就越接近稳态值。"
+            reason += (r"对超调比取自然对数再求导，"
+                       r"$\frac{d\ln M_p}{d\zeta}=-\frac{\pi}{(1-\zeta^2)^{3/2}}<0$。"
+                       r"所以超调比随阻尼比单调下降，不能写成 $M_p\propto 1/\zeta$。")
+        conclusion = ("阻尼比减小时，" if decreasing else "阻尼比增大时，") + "，".join(changes)
+    else:
+        return ""
+    return "\n\n".join([conclusion + "。", *(formulas[key]+"。" for key in requested), reason])
+
+
 def calculation_check(question, previous=()):
     """Return checked facts for recognized inputs. Leave ambiguous inputs to the tutor."""
     text = _normalize(question)

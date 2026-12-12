@@ -54,6 +54,12 @@ def _get_llm(kind):
         if kind == "vision"
         else os.getenv("LOGIC_MODEL", "qwen-long")
     )
+    if kind == "course_short":
+        endpoint = os.getenv("OPENAI_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")
+        if endpoint.rstrip("/") != "https://dashscope.aliyuncs.com/compatible-mode/v1":
+            raise ModelConfigurationError("简短答疑只使用课程原有的百炼服务。")
+        timeout = min(9, _positive_number("AI_REQUEST_TIMEOUT_SECONDS", 90, minimum=1))
+        return _create_client("qwen-flash", key, endpoint, timeout, 0).bind(extra_body={"enable_thinking": False})
     return _create_client(
         model,
         key,

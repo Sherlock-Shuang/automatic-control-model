@@ -84,6 +84,18 @@ class CourseChatStore:
                 raise ValueError("这条回答尚未保存")
         return branch_token
 
+    def selected_text(self, token, turn):
+        """Read one saved turn without fetching images, transcripts or other messages."""
+        key = self._key(token)
+        if key is None or type(turn) is not int or not 1 <= turn <= 2**31-1 or not self.database.is_file():
+            return None
+        with closing(self._connect()) as db:
+            row = db.execute(
+                "SELECT question, answer FROM turns WHERE chat_id=? ORDER BY sequence LIMIT 1 OFFSET ?",
+                (key, turn-1),
+            ).fetchone()
+        return (row[0], json.loads(row[1])) if row else None
+
     def load_chat(self, token):
         """Return messages in turn order, or None when the link is unknown."""
         key = self._key(token)

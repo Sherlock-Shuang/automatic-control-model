@@ -1,6 +1,7 @@
 """Index local course transcripts and preserve the original words and time references."""
 
 from dataclasses import dataclass, replace
+from contextlib import closing
 from functools import lru_cache
 import hashlib
 import html
@@ -9,6 +10,7 @@ import math
 import os
 from pathlib import Path, PureWindowsPath
 import re
+import sqlite3
 import tempfile
 
 
@@ -188,12 +190,17 @@ def _files():
     root = _directory()
     if not root.is_dir():
         return ()
+    revisions = {}
+    journal = root / ".subtitle-edits.sqlite3"
+    if journal.is_file() and not journal.is_symlink():
+        with closing(_journal(journal)) as db:
+            revisions = dict(db.execute("SELECT name,MAX(id) FROM edits GROUP BY name"))
     files = []
     for path in root.iterdir():
         if _safe_name(path.name) and path.is_file() and not path.is_symlink():
             stat = path.stat()
             if 0 < stat.st_size <= MAX_BYTES:
-                files.append((path, stat.st_mtime_ns, stat.st_size))
+                files.append((path, stat.st_mtime_ns, stat.st_size, revisions.get(path.name, 0)))
     return tuple(sorted(files))
 
 
@@ -237,7 +244,7 @@ class Recording:
 
 
 @lru_cache(maxsize=64)
-def _read_recording(path, modified_ns, size):
+def _original(path, modified_ns, size):
     try:
         data = path.read_bytes()
         cues = _parse(path.name, data)
@@ -246,6 +253,75 @@ def _read_recording(path, modified_ns, size):
     title = re.sub(r"__asr_[0-9a-f]{16}$", "", _recording_stem(path))
     return Recording(path.name, simplified(title), hashlib.sha256(data).hexdigest(),
                      tuple(Cue(c.start, c.end, simplified(c.text)) for c in cues))
+
+
+def original_recording(name):
+    if not _safe_name(name):
+        return None
+    path = _directory() / name
+    if not path.is_file() or path.is_symlink():
+        return None
+    stat = path.stat()
+    if not 0 < stat.st_size <= MAX_BYTES:
+        return None
+    return _original(path, stat.st_mtime_ns, stat.st_size)
+
+
+def _journal(path):
+    if path.is_symlink():
+        raise ValueError("字幕校订目录无效。")
+    db = sqlite3.connect(path, timeout=10)
+    try:
+        db.execute("""CREATE TABLE IF NOT EXISTS edits(
+            id INTEGER PRIMARY KEY, name TEXT NOT NULL, base TEXT NOT NULL, digest TEXT NOT NULL,
+            position INTEGER NOT NULL, text TEXT NOT NULL, UNIQUE(name, digest)
+        )""")
+    except sqlite3.Error:
+        db.close()
+        raise
+    return db
+
+
+def _apply_edits(db, raw, revision):
+    # Only ever apply a correction to the exact original bytes its author saw.
+    rows = db.execute("""SELECT digest,position,text FROM edits
+        WHERE name=? AND base=? AND id<=? ORDER BY id""", (raw.name, raw.digest, revision))
+    cues, digest = list(raw.cues), raw.digest
+    for digest, index, text in rows:
+        cues[index] = replace(cues[index], text=text)
+    return replace(raw, cues=tuple(cues), digest=digest)
+
+
+@lru_cache(maxsize=64)
+def _read_recording(path, modified_ns, size, revision=0):
+    raw = _original(path, modified_ns, size)
+    if not revision or not raw:
+        return raw
+    with closing(_journal(path.parent / ".subtitle-edits.sqlite3")) as db:
+        return _apply_edits(db, raw, revision)
+
+
+def correct_cue(filename, digest, index, text):
+    """Append one text edit. The uploaded file and every prior time interval stay intact."""
+    raw = original_recording(filename)
+    if not raw:
+        raise ValueError("请选择一份已导入的字幕。")
+    if type(index) is not int or not 0 <= index < len(raw.cues):
+        raise ValueError("请重新选择要校订的字幕。")
+    text = simplified(text.strip())
+    if not text or len(text) > 3000:
+        raise ValueError("每条字幕需包含 1 至 3000 字。")
+    with closing(_journal(_directory() / ".subtitle-edits.sqlite3")) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        current = _apply_edits(db, raw, 2**63 - 1)
+        if current.digest != digest:
+            raise ValueError("这份字幕刚被更新，请重新选择要校订的那一句。")
+        if current.cues[index].text == text:
+            return
+        change = json.dumps([digest, index, text], ensure_ascii=False).encode("utf-8")
+        updated = hashlib.sha256(change).hexdigest()
+        db.execute("INSERT INTO edits(name,base,digest,position,text) VALUES(?,?,?,?,?)",
+                   (filename, raw.digest, updated, index, text))
 
 
 def course_recordings():
@@ -269,6 +345,15 @@ def _cited_recording(source):
     if not _safe_name(name) or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
         return None
     root = _directory()
+    journal = root / ".subtitle-edits.sqlite3"
+    if journal.is_file() and not journal.is_symlink():
+        with closing(_journal(journal)) as db:
+            row = db.execute("SELECT id FROM edits WHERE name=? AND digest=?", (name, digest)).fetchone()
+            if row:
+                raw = original_recording(name)
+                current = raw and _apply_edits(db, raw, row[0])
+                return current if current and current.digest == digest else None
+    # Support the original upload as well as pre-journal ASR archives.
     for path in (root / name, revision_path(root, name, digest)):
         try:
             if not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(root):

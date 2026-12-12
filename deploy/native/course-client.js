@@ -4,6 +4,8 @@ let access;
 let connecting;
 let connectedAt = -Infinity;
 let pendingInvite;
+let questionOrigin;
+const questionWindow = 75000;
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const inviteMessage = '请从项目组分享的' + (role === 'student' ? '学生' : '教师') + '试用链接进入。';
 
@@ -115,11 +117,31 @@ function rememberAccess(item) {
   return item;
 }
 
-// Only the student's first deliberate drafting action calls this. No prompt,
-// model request, draft contents, or recurring keepalive are part of the warmup.
+function prepareTransport(item) {
+  if (!item || !document.head || document.hidden) return item;
+  // Only let the browser establish transport to the validated worker origin.
+  // Neither the chat id, token nor draft content belongs in a resource hint.
+  const origin = new URL(item.url).origin;
+  if (questionOrigin?.href !== origin + '/') {
+    questionOrigin?.remove();
+    questionOrigin = document.createElement('link');
+    questionOrigin.rel = 'preconnect';
+    questionOrigin.crossOrigin = 'anonymous';
+    questionOrigin.href = origin + '/';
+    document.head.append(questionOrigin);
+  }
+  return item;
+}
+
+// Once per deliberate draft. Opening an empty page or leaving it idle never
+// schedules a model request, sends a draft or installs a recurring keepalive.
 export function prepareQuestionConnection() {
-  if (role !== 'student' || access || connecting) return;
-  connecting = obtainAccess(false).then(rememberAccess).catch(() => undefined)
+  if (role !== 'student' || connecting || document.hidden) return;
+  if (access && access.expires > Date.now()/1000 + 12 && performance.now()-connectedAt < questionWindow) {
+    prepareTransport(access);
+    return;
+  }
+  connecting = obtainAccess(false).then(rememberAccess).then(prepareTransport).catch(() => undefined)
     .finally(() => { connecting = undefined; });
 }
 
@@ -148,7 +170,8 @@ export async function courseFetch(path, options={}) {
       /^\/teacher\/grading\/(grade_homework(_batch)?|upload_task(_with_files)?)(\?|$)/.test(path));
   // A single user action can create a chat then post a question, or read an
   // assignment then upload. Use the connection we just established for that action.
-  const freshConnection = performance.now() - connectedAt < 15000;
+  const question = method === 'POST' && /^\/student\/chats(?:\/[^/]+\/answer)?$/.test(path);
+  const freshConnection = performance.now() - connectedAt < (question ? questionWindow : 15000);
   let ticket = await connect(!canReplay && !freshConnection);
   for (let attempt=0; attempt<2; attempt++) {
     headers.set('Authorization', 'Bearer ' + ticket.token);

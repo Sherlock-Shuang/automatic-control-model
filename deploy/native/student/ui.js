@@ -1,4 +1,5 @@
 import { courseFetch } from '/course-client.js';
+import { displayNotation, typeset } from '/course-math.js';
 
 export const $ = selector => document.querySelector(selector);
 export function el(tag, text, cls) {
@@ -48,24 +49,6 @@ export function saveValue(key, value) {
 }
 function richParts(text) {
   return String(text || '').split(/(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|(?<!\\)\$(?!\$)[^$\n]+?\$|\[[SVP]\d+\]|\*\*[^*\n]+\*\*)/g).filter(Boolean);
-}
-// Keep the math engine out of the initial chat download. A slow connection can
-// still show the formula's source while the first typeset equation is on its way.
-let loadingMath;
-function typeset(math, latex, displayMode) {
-  function render() {
-    try { window.katex.render(latex, math, {output:'mathml', displayMode, throwOnError:true, trust:false, strict:'ignore'}); }
-    catch { /* The original formula is already visible. */ }
-  }
-  if (window.katex) { render(); return; }
-  loadingMath ??= new Promise((resolve, reject) => {
-    const script = document.createElement('script');
-    script.src = new URL('./vendor/katex.min.js', import.meta.url).href;
-    script.onload = resolve;
-    script.onerror = () => { script.remove(); loadingMath = undefined; reject(new Error('KaTeX')); };
-    document.head.append(script);
-  });
-  loadingMath.then(() => { if (math.isConnected) render(); }, () => {});
 }
 // All ordinary text is inserted as text nodes. KaTeX renders only delimited mathematics.
 function richPart(part, cites, open) {
@@ -172,7 +155,7 @@ function inlineRenderer(node, cites, open) {
 export function streamRenderer(node, cites = [], open = () => {}) {
   let previous = [];
   return text => {
-    const blocks = answerBlocks(text);
+    const blocks = answerBlocks(displayNotation(text));
     const active = blocks.map((block, i) => {
       const old = previous[i];
       if (old?.tag === block.tag && old.text === block.text) return old;

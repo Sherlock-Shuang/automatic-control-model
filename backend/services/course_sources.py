@@ -3,6 +3,7 @@
 from bisect import bisect_right
 from dataclasses import dataclass
 from functools import lru_cache
+from hashlib import sha256
 import json
 from pathlib import Path
 import re
@@ -15,6 +16,23 @@ ORIGINAL_PDF = COURSE_FILES / "自动控制原理_origin.pdf"
 
 def _compact(text):
     return re.sub(r"\s+", "", text)
+
+
+# Confirmed against the scan (PDF 69, printed 61). Bind to the exact OCR
+# equation, not a global replacement of x or a page number in another edition.
+_OCR_OVERSHOOT = "217fe7a3cbf13477e633d3f590dc24cc79595aee77c057ea35514b8ba6b08fa2"
+_CHECKED_OVERSHOOT = r"\sigma_{\mathrm{p}}\% = e^{-\frac{\zeta\pi}{\sqrt{1-\zeta^2}}} \times 100\% \tag{3-38}"
+
+
+def checked_math(text):
+    if r"\sigma" not in text or r"\tag" not in text:
+        return text
+
+    def checked(match):
+        normalized = _compact(match[0])
+        return _CHECKED_OVERSHOOT if sha256(normalized.encode()).hexdigest() == _OCR_OVERSHOOT else match[0]
+
+    return re.sub(r"\\sigma[^$]{1,350}?\\tag\s*\{\s*3\s*-\s*38\s*\}", checked, text)
 
 
 def _valid_box(box):
@@ -33,6 +51,7 @@ class _Page:
     printed_number: int | None
     reading_text: str
     reading_blocks: tuple = ()
+    checked_blocks: tuple = ()
 
 
 @lru_cache(maxsize=1)
@@ -45,6 +64,7 @@ def _load_pages(path, modified_ns, size):
     headings = {}
     printed_labels = {}
     reading_blocks = {}
+    corrections = {}
     for row in rows:
         if not isinstance(row, dict):
             continue
@@ -73,6 +93,10 @@ def _load_pages(path, modified_ns, size):
         else:
             continue
         if isinstance(value, str) and value.strip():
+            corrected = checked_math(value)
+            if corrected != value:
+                corrections.setdefault(page_idx, []).append(len(reading_blocks.get(page_idx, [])))
+                value = corrected
             reading_blocks.setdefault(page_idx, []).append((value.strip(), row.get("bbox")))
             compact = _compact(value)
             by_page.setdefault(page_idx, []).append((compact, row.get("bbox")))
@@ -91,7 +115,8 @@ def _load_pages(path, modified_ns, size):
         printed = int(label) if re.fullmatch(r"[1-9][0-9]{0,4}", label) else None
         pages.append(_Page(page_idx + 1, "".join(t for t, _ in blocks), ends,
                            [box for _, box in blocks], headings.get(page_idx, {}), printed,
-                           "\n".join(text for text, _ in paragraphs), tuple(paragraphs)))
+                           "\n".join(text for text, _ in paragraphs), tuple(paragraphs),
+                           tuple(corrections.get(page_idx, ()))))
     return tuple(pages)
 
 
@@ -125,7 +150,8 @@ def course_page_passages(pdf_page):
         blocks = [(line.strip(), None) for i, part in enumerate(parts)
                   for line in ([part] if i % 2 else part.splitlines()) if line.strip()]
     return [{"id": "S1", "page": pdf_page, "title": "自动控制原理", "excerpt": text,
-             "bbox": box if _valid_box(box) else None} for text, box in blocks]
+             **({"checked_math": True} if i in getattr(page, "checked_blocks", ()) else {}),
+             "bbox": box if _valid_box(box) else None} for i, (text, box) in enumerate(blocks)]
 
 
 @lru_cache(maxsize=1)
@@ -216,15 +242,14 @@ def _passage_index(path, modified_ns, size):
         page = row.get("page_idx")
         if not isinstance(text, str) or type(page) is not int or page < 0:
             continue
-        text = text.strip()
+        text = checked_math(text.strip())
         if row.get("text_level") or re.fullmatch(r"[（(]\d+[）)]\s*[^。，；]{2,24}", text):
             heading = re.sub(r"^(?:[（(]\d+[）)]|[\d.]+)\s*", "", text)
             continue
         context, heading = heading, ""
         # MinerU sometimes serialises the table of contents as long lists.
         # Navigation rows and chapter keyword lists cannot substantiate an answer.
-        if context == "知识要点" or (row["type"] == "list" and
-                                  len(re.findall(r"\b\d+\.\d+(?:\.\d+)*\s+[\u3400-\u9fff]", text)) > 4):
+        if context == "知识要点" or is_navigation_row(text):
             continue
         if len(text) < 24 or re.search(r"主要介绍以下内容|本章(?:还)?介绍了|参见本章习题", text):
             continue
@@ -238,6 +263,28 @@ def _passage_index(path, modified_ns, size):
             "excerpt": text, "heading": context,
         }))
     return _BM25(documents) if documents else None
+
+
+def is_navigation_row(text):
+    """Exclude OCR contents rows, including short lists joined into plain text."""
+    if re.search(r"[。！？；]", text):
+        return False
+    sections = re.findall(r"(?:^|\s)\d+\.\d+(?:\.\d+)*\s+[\u3400-\u9fff]", text)
+    return len(sections) >= 3 or (len(sections) >= 2 and bool(re.search(r"\s\d+\s*$", text)))
+
+
+def _prose_terms(text):
+    """Index both spellings of a parenthesized Chinese qualifier, e.g. （完全）可控.
+
+    Never strip groups from a formula. The original page and quoted excerpt are unchanged.
+    """
+    from backend.services.course_retrieval import _terms
+
+    terms = set(_terms(text))
+    joined = re.sub(r"[（(]([\u3400-\u9fff]{1,5})[）)](?=[\u3400-\u9fff])", r"\1", text)
+    if joined != text:
+        terms.update(_terms(joined))
+    return terms
 
 
 def search_book_passages(query, limit=3):
@@ -265,7 +312,7 @@ def search_book_passages(query, limit=3):
         return []
     matches = []
     for rank, doc in enumerate(index.search(clean, max(12, limit * 4))):
-        terms_here = set(_terms(doc.page_content))
+        terms_here = _prose_terms(doc.page_content)
         if not known.intersection(_terms(doc.metadata["excerpt"])) or len(known & terms_here) < max(1, len(known) * .4):
             continue
         # A matching section heading immediately followed by a definition is
@@ -364,7 +411,7 @@ def build_course_sources(documents):
             metadata = document.metadata or {}
         if metadata.get("source_type") == "image" or not isinstance(text, str) or not text.strip():
             continue
-        excerpt = text.strip()[:450].strip()
+        excerpt = checked_math(text.strip())[:450].strip()
         number = box = None
         if pages:
             excerpt, (number, box) = _verified_excerpt(excerpt, pages)
