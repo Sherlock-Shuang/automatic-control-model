@@ -110,7 +110,8 @@ def test_model_tokens_vision_and_private_images(classroom, monkeypatch):
     monkeypatch.delenv("COURSE_ANSWER_MODE")
     monkeypatch.setattr(student, "read_question_image", lambda image, question: "图上有一个反馈回路")
     monkeypatch.setattr(student.library, "answer_sources", lambda q: ([], []))
-    monkeypatch.setattr(student.book, "search_book_passages", lambda q: [])
+    monkeypatch.setattr(student.book, "search_book_passages", lambda q: [
+        {"page": 2, "title": "反馈", "excerpt": "闭环控制有反馈。"}])
     class Stream:
         def __or__(self, model):
             return self
@@ -126,6 +127,9 @@ def test_model_tokens_vision_and_private_images(classroom, monkeypatch):
     answer = events(client.post(route + "/answer", data={"question":"分析图中的闭环。"},
                                 files={"image":("框图.png",buf.getvalue(),"image/png")}))
     assert [x["text"] for x in answer if x["type"]=="delta"] == ["闭环","控制。"]
+    preview = next(x for x in answer if x["type"] == "status" and x.get("sources"))
+    assert answer.index(preview) < next(i for i, x in enumerate(answer) if x["type"] == "delta")
+    assert preview["sources"][0]["page"] == 2
     assert answer[-1]["answer"]["content"] == "闭环控制。"
     saved = client.get(route).json()["messages"]
     assert saved[0]["image"] == {"name":"框图.png", "transcript":"图上有一个反馈回路"}

@@ -85,7 +85,11 @@ def test_experiment_draft_persistence_comparison_and_export(lab_browser, width, 
         draft = page.get_by_role("textbox", name="课程问题")
         draft.fill("我的问题先保留")
         draft.evaluate("field=>field.setSelectionRange(1, 4)")
-        navigate(page, "控制实验")
+        assert page.locator("#lab-preview polyline").count() > 1
+        if width < 768:
+            page.get_by_role("button", name="二阶响应实验").click()
+        else:
+            navigate(page, "控制实验")
         page.get_by_role("heading", name="二阶系统的阶跃响应").wait_for()
         plot = page.get_by_role("img", name="单位阶跃响应对照图", exact=False)
         requests.clear()  # The draft composer is allowed to prewarm before the lab opens.

@@ -16,6 +16,24 @@ export function responseAt({z, w}, t) {
   return 1 + (fast * Math.exp(slow * x) - slow * Math.exp(fast * x)) / (slow - fast);
 }
 
+// The entry to the lab shows the same step model, at a range of damping ratios.
+export function previewStep(svg) {
+  const add = (name, attrs) => {
+    const e = document.createElementNS(svg.namespaceURI, name);
+    for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+    svg.append(e);
+  };
+  const y = (z, x) => 81 - responseAt({z, w:2}, x / 29) * 46;
+  add('path', {d:'M2 35H242', 'stroke-dasharray':'2 4', 'stroke-width':1, opacity:'.35'});
+  for (let i = 12; i >= 0; --i) {
+    const z = .13 + .074 * i;
+    const points = Array.from({length:121}, (_, j) => (2+j*2) + ',' + y(z, j*2).toFixed(2));
+    add('polyline', {points:points.join(' '), opacity:i ? .55-i*.027 : 1, 'stroke-width':i ? 1.1 : 1.85});
+  }
+  const peak = Math.PI * 29 / (2 * Math.sqrt(1 - .13**2));
+  add('circle', {cx:peak+2, cy:y(.13,peak), r:3.7, fill:'currentColor', stroke:'white', 'stroke-width':1.4});
+}
+
 function readings({z, w}) {
   const d = Math.sqrt(Math.abs(1 - z * z));
   return {

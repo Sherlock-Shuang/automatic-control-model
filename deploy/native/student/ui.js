@@ -216,6 +216,14 @@ export function rich(node, text, cites = [], open = () => {}) {
 }
 export const sourceTitle = s => s.kind === 'video' ? (s.time_range || '课堂字幕')
   : s.kind === 'material' ? (s.location || s.title || '教师课件') : s.page ? '教材 PDF 第 ' + s.page + ' 页' : '教材摘录';
+// References in a saved turn can use its source ID. Previews and review cards
+// must still work without the original conversation being open.
+export function standaloneSource(s) {
+  if (!s) return false;
+  if (s.kind === 'video') return !!(s.transcript && s.digest && Number.isFinite(s.start_ms) && Number.isFinite(s.end_ms));
+  if (s.kind === 'material') return !!(s.material_id && Number.isInteger(s.unit) && s.unit > 0);
+  return Number.isInteger(s.page) && s.page > 0;
+}
 export function refFor(s, turn) {
   if (turn && s.id) return {turn, id:s.id};
   if (s.kind === 'material') return {kind:'material', material_id:s.material_id, unit:s.unit};

@@ -26,7 +26,7 @@ export function bindQuickFind({ placeholder, entries, changes, onError }) {
   const normalize = text => String(text).normalize('NFKC').toLowerCase();
   function refresh() {
     const tabs = Array.from(document.querySelectorAll('nav button[data-tab], nav button[data-view]'),
-      tab => ({label:tab.textContent.trim(), group:'栏目', icon:tab.querySelector('svg'), select:() => tab.click()}));
+      tab => ({label:tab.getAttribute('aria-label') || tab.textContent.trim(), group:'栏目', icon:tab.querySelector('svg'), select:() => tab.click()}));
     const terms = normalize(input.value.trim()).split(/\s+/);
     matches = [...tabs, ...entries()].filter(item => terms.every(term => normalize(item.label + ' ' + item.group).includes(term)));
     list.replaceChildren();

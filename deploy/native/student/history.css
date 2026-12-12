@@ -1,0 +1,51 @@
+#recent-list { display:flex; flex-direction:column; gap:2px; }
+#recent-list .history-rail-head { order:-1; display:flex; align-items:center; justify-content:space-between; padding-left:10px; color:var(--color-text-secondary); font-size:12px; }
+.course-sidebar #recent-list .history-rail-head button { width:auto; padding:4px 9px; min-height:28px; font-size:12px; color:var(--source-ink); }
+.history-row { display:flex; align-items:center; border-radius:8px; min-width:0; }
+.history-row:has([selected]) { background:var(--color-bg-overlay); box-shadow:0 1px 3px #1724210a,0 0 0 1px #18212509; }
+.course-sidebar #recent-list .history-row button[selected] { box-shadow:none; }
+.history-row .history-title { flex:1; min-width:0; text-align:left; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.history-pin { display:flex; align-items:center; margin-left:8px; color:var(--source-ink); }
+.history-pin svg { width:15px; height:15px; }
+.course-sidebar #recent-list .history-pin + button { padding-left:6px; }
+.course-sidebar #recent-list button.history-more, .history-dialog button.history-more {
+  width:32px; padding:0; font-size:18px; line-height:1; color:var(--color-text-secondary);
+  text-align:center; letter-spacing:1px; font-weight:600;
+}
+@media (hover:hover) and (pointer:fine) {
+  .course-sidebar .history-row:not(:hover):not(:focus-within) .history-more { opacity:0; }
+}
+html:has(.history-dialog[open]) { overflow:hidden; }
+dialog.history-dialog {
+  position:fixed; inset:0; width:min(540px,calc(100vw - 28px)); height:fit-content; max-width:100%; max-height:85dvh;
+  padding:20px; margin:auto; background:var(--color-bg-overlay); color:var(--color-text-primary);
+  border:1px solid var(--color-border-subtle); border-radius:18px; box-shadow:0 20px 58px #162d321f;
+  font:400 14px/1.55 var(--font-ui); overscroll-behavior:contain;
+}
+.history-dialog::backdrop { background:rgb(18 32 35 / 25%); }
+.history-dialog .history-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:15px; }
+.history-dialog h2 { margin:0; font:600 18px/1.5 var(--font-ui); }
+.history-dialog button { border:0; padding:7px 10px; min-height:35px; font:inherit; cursor:pointer; border-radius:7px; background:transparent; color:inherit; }
+.history-dialog button:hover { background:var(--color-bg-sidebar); }
+.history-dialog button:focus-visible, .history-dialog input:focus-visible { outline:2px solid var(--source-ink); outline-offset:-2px; }
+.history-dialog .history-close { margin-right:-5px; padding:0; width:34px; min-height:34px; color:var(--color-text-secondary); font-size:23px; line-height:1; }
+.history-dialog input { width:100%; min-width:0; padding:9px 12px; border-radius:8px; border:1px solid var(--color-border-default); background:var(--color-bg-overlay); font:inherit; color:inherit; }
+.history-filters { display:flex; gap:4px; padding:10px 0; border-bottom:1px solid var(--color-border-subtle); }
+.history-filters button[aria-pressed=true] { font-weight:500; color:var(--source-ink); background:var(--source-wash); }
+.history-results { max-height:min(400px,50dvh); overflow:auto; margin-top:6px; overscroll-behavior:contain; }
+.history-results .history-title span { display:block; color:var(--color-text-secondary); font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.history-empty { color:var(--color-text-secondary); margin:16px 10px; }
+dialog.history-edit { width:min(420px,calc(100vw - 28px)); }
+.history-edit form { display:flex; gap:10px; align-items:end; }
+.history-edit label { display:grid; min-width:0; flex:1; gap:6px; }
+.history-edit button.history-save { flex:none; height:42px; padding-inline:14px; background:var(--source-ink); color:white; }
+.history-actions { display:flex; flex-wrap:wrap; gap:4px; padding:10px 0; margin:10px -8px 0; }
+.history-storage { margin:0; color:var(--color-text-secondary); font-size:12px; }
+.history-error { color:var(--color-error); margin:8px 0 0; }
+.history-error:empty { display:none; }
+@media (max-width:760px) {
+  dialog.history-dialog { padding:16px; }
+  .history-dialog input { font-size:16px; }
+  .history-dialog button, .course-sidebar #recent-list .history-row button, .course-sidebar #recent-list .history-rail-head button { min-height:44px; }
+  .course-sidebar #recent-list button.history-more, .history-dialog button.history-more { width:44px; }
+}

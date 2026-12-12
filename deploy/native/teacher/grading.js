@@ -3,6 +3,7 @@ import {el, enc, node, action, bind, changed, choices, field, read, request, pos
 import {bindBatches, hexDigest, refreshBatches, resetBatches, unfinishedBatchItems, uploadingBatch} from './batches.js';
 
 import {allowFileDrop, fileProblem} from './grading-files.js';
+import {commentLibrary, reviewDraft} from './review-tools.js';
 
 const lastTask = 'course-teacher-last-assignment';
 const api = '/grading';
@@ -11,7 +12,7 @@ let tasks = [], selected = '', draftId = '', activeReport = '';
 let draftVersion = 0, dirtyDraft = false, listRequest = 0, suggestedTitle = '';
 let confirmDraftTotal = false;
 let reportsForTask = [], criteriaForTask = [];
-let reportStatus = '', reportRequest = 0;
+let reportStatus = '', reportRequest = 0, detailRequest = 0;
 const root = (id = selected) => api + '/tasks/' + enc(id);
 const reportRoot = id => api + '/reports/' + enc(id);
 const taskTitle = () => tasks.find(t => t.task_id === selected)?.title || '作业';
@@ -311,6 +312,12 @@ function showReports() {
   const counts = new Map();
   for (const report of reportsForTask) counts.set(report.status, (counts.get(report.status) || 0) + 1);
   const pending = counts.get('needs_review') || 0;
+  const progress = el('review-progress');
+  progress.hidden = !reportsForTask.length;
+  const reviewed = counts.get('reviewed') || 0;
+  progress.querySelector('span').textContent = '已复核 ' + reviewed + ' / ' + reportsForTask.length + ' 份';
+  progress.querySelector('progress').max = reportsForTask.length || 1;
+  progress.querySelector('progress').value = reviewed;
   const badge = el('review-needed');
   badge.hidden = !pending; badge.textContent = String(pending);
   badge.setAttribute('aria-label', pending + ' 份待教师复核');
@@ -346,14 +353,16 @@ function showReports() {
   }
 }
 async function openReport(id) {
+  const request = ++detailRequest;
   const opening = activeReport !== id || el('report-detail').hidden;
-  activeReport = id;
+  const task = selected;
   const data = await read(reportRoot(id));
-  if (activeReport !== id || selected !== data.task_id) return;
+  if (request !== detailRequest || selected !== task || selected !== data.task_id) return;
+  activeReport = id;
   const box = el('report-detail'); box.replaceChildren(); box.hidden = false;
   markWorkflow('grade-review');
   const back = action('返回答卷列表', () => {
-    activeReport = ''; box.hidden = true;
+    detailRequest++; activeReport = ''; box.hidden = true;
     const open = [...document.querySelectorAll('[data-report-id]')].find(button => button.dataset.reportId === id);
     const target = el('report-tools').hidden ? el('reports-refresh') : document.querySelector('[data-report-status][aria-pressed=true]');
     (open || target).focus();
@@ -400,43 +409,68 @@ async function openReport(id) {
     }
     box.append(audit);
   }
+  if (!data.rubric.length) return;
+  const editor = node('fieldset', null, 'review-editor');
+  editor.setAttribute('aria-label', '逐项复核');
+  box.append(editor);
   const values = data.rubric.map(r => {
     const d = data.details.find(step => step.step_id === r.step_id);
     const card = node('div',null,'review-item'); card.append(node('b',r.description));
     for (const note of [d?.student_step_description,d?.review_reason,d?.rag_knowledge]) if (note) card.append(node('p', note, 'hint'));
     citations(card,d);
-    const points = node('input'), feedback = node('input');
+    const points = node('input'), feedback = node('textarea');
+    feedback.rows = 2;
     points.type = 'number'; points.min='0'; points.max=r.points; points.step='any';
     points.value = d?.points_awarded ?? ''; feedback.value = d?.feedback || '';
-    card.append(field('得分（满分 ' + r.points + '）',points), field('反馈',feedback));
-    box.append(card); return {r,points,feedback};
+    const fields = node('div',null,'review-scores');
+    fields.append(field('得分（满分 ' + r.points + '）',points), field('反馈',feedback));
+    card.append(fields,commentLibrary(feedback));
+    editor.append(card); return {r,points,feedback};
   });
-  if (!values.length) return;
   const reviewer = node('input'), reason = node('input');
   reviewer.value = localStorage.getItem('course-reviewer') || ''; reviewer.placeholder = '教师姓名或署名';
   reason.placeholder = '选择常用说明，或自行填写';
   const options = node('datalist'); options.id = 'common-review-reasons';
   for (const label of ['已对照原卷和评分细则复核','根据原卷更正识别结果','按评分细则调整给分']) options.append(new Option(label,label));
   reason.setAttribute('list',options.id); box.append(options);
-  const save = action('确认复核成绩', async () => {
+  const clearDraft = reviewDraft(data,editor,values,reviewer,reason);
+  async function confirmReview(advance) {
+    if (editor.disabled || activeReport !== id || selected !== data.task_id) return;
     if (!reviewer.value.trim() || !reason.value.trim()) throw new Error('请填写复核人和复核说明。');
     const scores = values.map(({r,points,feedback}) => {
       if (!points.value.trim() || !points.validity.valid) throw new Error('请确认每个评分项的得分及范围。');
       return {step_id:r.step_id,points_awarded:Number(points.value),feedback:feedback.value};
     });
-    await read(reportRoot(id) + '/review',post({reviewer:reviewer.value,reason:reason.value,scores}));
-    localStorage.setItem('course-reviewer',reviewer.value);
-    if (activeReport !== id || selected !== data.task_id) return;
-    await loadReports();
-    if (activeReport !== id || selected !== data.task_id) return;
-    await openReport(id); notice('复核结果已保存，成绩表已更新。');
-  });
+    editor.disabled = true;
+    try {
+      await read(reportRoot(id) + '/review',post({reviewer:reviewer.value,reason:reason.value,scores}));
+    } catch (error) { editor.disabled = false; throw error; }
+    clearDraft();
+    try { localStorage.setItem('course-reviewer',reviewer.value); } catch { /* Optional preference. */ }
+    if (activeReport !== id || selected !== data.task_id || !editor.isConnected) return;
+    try {
+      await loadReports();
+      if (activeReport !== id || selected !== data.task_id || !editor.isConnected) return;
+      const next = advance && nextReport();
+      await openReport(next ? next.report_id : id);
+      notice(next ? '已保存，已打开下一份待复核答卷。' : '复核结果已保存，成绩表已更新。');
+    } catch {
+      notice('复核结果已保存。刷新失败，请返回列表重新打开答卷。',true);
+    }
+  }
+  const save = action('确认复核成绩', () => confirmReview(false));
   save.className = 'primary';
   const actions = node('div',null,'actions');
   actions.append(save);
-  const next = reportsForTask.find(item => item.report_id !== id && item.status === 'needs_review');
-  if (data.status === 'reviewed' && next) actions.append(action('打开下一份待复核答卷',() => openReport(next.report_id)));
-  box.append(field('复核人',reviewer),field('复核说明',reason),actions);
+  function nextReport() {
+    const index = reportsForTask.findIndex(item => item.report_id === id);
+    const others = index < 0 ? reportsForTask : [...reportsForTask.slice(index + 1),...reportsForTask.slice(0,index)];
+    return others.find(item => item.status === 'needs_review');
+  }
+  const next = nextReport();
+  if (next && data.status === 'reviewed') actions.append(action('打开下一份待复核答卷',() => openReport(next.report_id)));
+  if (next && data.status !== 'reviewed') actions.append(action('确认并复核下一份', () => confirmReview(true)));
+  editor.append(actions);
 }
 export function bindGrading() {
   bindOriginalPreview();
@@ -460,7 +494,7 @@ export function bindGrading() {
   }
   el('rubric').addEventListener('input',updateRubricTotal);
   function filterReports() {
-    activeReport = ''; el('report-detail').hidden = true; showReports();
+    detailRequest++; activeReport = ''; el('report-detail').hidden = true; showReports();
   }
   for (const button of document.querySelectorAll('[data-report-status]')) {
     button.addEventListener('click',() => { reportStatus = button.dataset.reportStatus; filterReports(); });

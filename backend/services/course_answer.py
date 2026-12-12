@@ -243,7 +243,8 @@ def _answer(question, previous, *, reader, page, image_context, attached_source,
         context = "\n\n".join(excerpts)
         _, llm_factory, prompt = components()
         chain = prompt | llm_factory("logic")
-        yield {"type": "status", "text": "助教正在回答…"}
+        # Send the actual ranked passages before waiting for the model's first token.
+        yield {"type": "status", "text": "助教正在回答…", "sources": sources}
         for chunk in chain.stream({"context": context, "history": recent_history(previous),
                                    "question": question, "calculation": calculation or "无"}):
             delta = streamed_text(chunk)

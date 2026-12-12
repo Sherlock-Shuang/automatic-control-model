@@ -74,10 +74,22 @@ def test_export_records_only_foreground_rendered_answer(tmp_path):
             page.evaluate("() => new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(r))))")
 
         send_question("一次正常问答")
+        page.evaluate("""window.emit({type:'status',text:'正在回答',sources:[
+            {kind:'book',page:5},{kind:'book',page:8},{kind:'book',excerpt:'只有摘要'},
+            {kind:'video',transcript:'exercise',digest:'fixture',time_range:'00:02–00:10',
+             start_ms:2000,end_ms:10000,excerpt:'第一个例子',playable:false}
+        ]})""")
+        previews = page.locator(".live-sources")
+        previews.get_by_text("教材 PDF 第 5 页").wait_for()
+        assert previews.locator("button").count() == 2
+        previews.get_by_text("课堂讲解 00:02–00:10").click()
+        page.locator("#reader .cue", has_text="第一个例子").wait_for()
+        page.locator("#close-reader").click()
         page.evaluate("window.emit({type:'delta',text:'先看第一段。'})")
         page.get_by_text("先看第一段。", exact=True).wait_for()
         frames()
         page.evaluate("window.finish('visible','一次正常问答')")
+        previews.wait_for(state="detached")
         frames()
         page.wait_for_function("localStorage.getItem('ac.student.timing.visible')")
         observed = export(0)["browser_timing"]

@@ -1,15 +1,15 @@
 #library {
-  --reader-ink: #405f71;
-  --reader-wash: #eaf0f3;
+  --reader-ink: var(--source-ink);
+  --reader-wash: var(--source-wash);
   width: min(100%, 1020px);
   scroll-margin-top: 12px;
 }
 .library-heading, .library-heading > div, .reading-controls, .cue-tools,
 #asset-heading, .catalog-filters { display: flex; align-items: center; gap: 8px; }
 .library-heading { justify-content: space-between; margin: 0 0 20px; }
-.library-heading h2 { margin: 0; font: 400 clamp(25px,2.7vw,34px)/1.45 var(--font-display); }
+.library-heading h2 { margin: 0; font: 600 clamp(25px,2.7vw,34px)/1.45 var(--font-ui); }
 .library-heading button svg { width: 16px; height: 16px; }
-#library-add, #library-publish { background: var(--action); border-color: var(--action); color: #fffefa; }
+#library-add, #library-publish { background: var(--action); border-color: var(--action); color: var(--sheet); }
 #library-add:hover, #library-publish:hover:not(:disabled) { background: color-mix(in srgb, var(--action) 86%, var(--ink)); }
 .library-workspace {
   display: grid; grid-template-columns: minmax(205px,31%) minmax(0,1fr);

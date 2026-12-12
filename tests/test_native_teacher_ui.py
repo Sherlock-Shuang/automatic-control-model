@@ -113,11 +113,18 @@ def test_teacher_upload_review_and_grade_export(width):
             data = reports[0]
         elif route_key == "/grading/reports/check-again":
             data = reports[1]
+        elif route_key == "/grading/reports/third":
+            data = reports[2]
         elif route_key == "/grading/reports/report1/review":
             scores = req.post_data_json["scores"]
             assert scores[0]["points_awarded"] == 4
-            reports[0].update(status="reviewed", total_score=4)
+            assert scores[0]["feedback"] == "第一步正确。 请标注系统框图。"
+            reports[0].update(status="reviewed", total_score=4,details=scores)
             data = reports[0]
+        elif route_key == "/grading/reports/check-again/review":
+            scores = req.post_data_json["scores"]
+            reports[1].update(status="reviewed", total_score=scores[0]["points_awarded"], details=scores)
+            data = reports[1]
         elif route_key == "/grading/tasks/" + task_id + "/grades.csv":
             pending = sum(b["queued"] + b["running"] for b in batches.values())
             return route.fulfill(content_type="text/csv", body="成绩\n4", headers={
@@ -241,10 +248,31 @@ def test_teacher_upload_review_and_grade_export(width):
         page.get_by_label("得分（满分 5）").fill("4")
         page.get_by_label("复核人").fill("测试教师")
         page.get_by_label("复核说明").fill("核对原卷后调整")
+        page.get_by_label("反馈", exact=True).fill("第一步正确。")
+        page.locator(".comment-library summary").click()
+        page.get_by_label("新常用评语").fill("请标注系统框图。")
+        page.get_by_text("存到本机", exact=True).click()
+        page.get_by_role("button", name="请标注系统框图。", exact=True).click()
+        page.get_by_text("合计 4 / 5 分", exact=True).wait_for()
+        assert reports[0]["total_score"] == 5
+        page.get_by_role("button",name="返回答卷列表").click()
+        page.get_by_text("查看与复核").click()
+        page.get_by_text("已恢复本标签页的草稿，待确认").wait_for()
+        assert page.get_by_label("得分（满分 5）").input_value() == "4"
+        assert page.get_by_label("反馈", exact=True).input_value() == "第一步正确。 请标注系统框图。"
+        assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
         page.get_by_text("确认复核成绩").click()
         page.get_by_text("复核结果已保存", exact=False).wait_for()
         page.get_by_role("button", name="打开下一份待复核答卷").click()
         page.locator("#report-detail").get_by_role("heading", name="另份答卷.png").wait_for()
+        assert page.get_by_label("反馈", exact=True).input_value() == ""
+        assert page.get_by_label("复核说明").input_value() == ""
+        page.locator(".comment-library summary").click()
+        page.get_by_role("button", name="从常用评语移除 请标注系统框图。").click()
+        assert page.get_by_role("button", name="请标注系统框图。", exact=True).count() == 0
+        page.get_by_label("得分（满分 5）").fill("2")
+        page.get_by_text("撤销本次修改").click()
+        assert page.get_by_label("得分（满分 5）").input_value() == "5"
         assert not search_report.is_visible()
         page.get_by_role("button", name="返回答卷列表").click()
         page.get_by_role("button", name="教师已复核 1").wait_for()
@@ -261,6 +289,16 @@ def test_teacher_upload_review_and_grade_export(width):
         with page.expect_download() as final:
             page.click("#grade-csv")
         assert "_成绩表_" in final.value.suggested_filename
+        reports.append(dict(reports[1], report_id="third", filename="第三份答卷.png"))
+        page.get_by_role("button",name="待教师复核 1").click()
+        page.click("#reports-refresh")
+        page.get_by_role("button",name="待教师复核 2").wait_for()
+        page.get_by_role("button",name="查看与复核 另份答卷.png").click()
+        page.get_by_label("复核说明").fill("核对原卷后调整")
+        page.get_by_role("button",name="确认并复核下一份").click()
+        page.locator("#report-detail").get_by_role("heading",name="第三份答卷.png").wait_for()
+        assert reports[1]["status"] == "reviewed" and reports[2]["status"] == "needs_review"
+        assert page.locator("#review-progress span").inner_text() == "已复核 2 / 3 份"
         tasks.append(dict(control,task_id="other",title="另一项作业"))
         tasks.extend(dict(control,task_id=f"history-{i}",title=f"历史作业 {i}") for i in range(7))
         page.click("#reload-tasks")
