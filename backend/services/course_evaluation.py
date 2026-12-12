@@ -13,6 +13,7 @@ import sqlite3
 SCHEMA = "course.qa-evaluation.v1"
 MODES = {"model": "模型问答", "local": "本地摘答", "fallback": "模型失败后摘答", "calculated": "公式计算"}
 JUDGEMENTS = {"grounded": "回答有据", "hallucinated": "含无依据的断言", "abstained": "未给出实质回答"}
+BROWSER_TIMING_SCOPE = "submit-to-visible-v1"
 
 
 def _dump(data):
@@ -47,6 +48,19 @@ def _sources(raw, limit):
     return result
 
 
+def _browser_timing(raw, status):
+    if not isinstance(raw, dict) or raw.get("scope") != BROWSER_TIMING_SCOPE:
+        raise ValueError("浏览器计时来源或版本不符。")
+    first, complete = raw.get("first_visible_ms"), raw.get("complete_visible_ms")
+    for value in (first, complete):
+        if value is not None and (type(value) is not int or not 0 <= value <= 86_400_000):
+            raise ValueError("浏览器计时必须为有效毫秒数或空值。")
+    if complete is not None and (status != "ok" or (first is not None and first > complete)):
+        raise ValueError("请核对浏览器首段及完整回答的计时顺序和完成状态。")
+    if first is not None or complete is not None:
+        return {"scope": BROWSER_TIMING_SCOPE, "first_visible_ms": first, "complete_visible_ms": complete}
+
+
 def read_samples(data):
     if len(data) > 8 * 1024 * 1024:
         raise ValueError("每份评测文件最多 8 MB。")
@@ -79,6 +93,10 @@ def read_samples(data):
                   "answer": _string(row.get("answer", ""), 200000, status == "ok"), "mode": mode,
                   "status": status, "elapsed_ms": elapsed, "sources": _sources(row.get("sources"), 3)}
         sample["answer_sources"] = _sources(row.get("answer_sources", sample["sources"]), 30)
+        if row.get("browser_timing") is not None:
+            timing = _browser_timing(row["browser_timing"], status)
+            if timing:
+                sample["browser_timing"] = timing
         samples.append(sample)
     return samples
 
@@ -110,9 +128,26 @@ class EvaluationStore:
             for sample in samples:
                 encoded = _dump(sample)
                 old = db.execute("SELECT sample FROM samples WHERE id=?", (sample["id"],)).fetchone()
-                if old and old[0] != encoded:
-                    raise ValueError("同一编号已对应另一条问答，请核对导出文件。")
-                db.execute("INSERT OR IGNORE INTO samples (id,sample) VALUES (?,?)", (sample["id"], encoded))
+                if not old:
+                    db.execute("INSERT INTO samples (id,sample) VALUES (?,?)", (sample["id"], encoded))
+                elif old[0] != encoded:
+                    # A reopened chat on a different device has no local timing.
+                    # Only enrich a matching sample, never replace its review.
+                    previous = json.loads(old[0])
+                    observed = previous.pop("browser_timing", {})
+                    incoming = dict(sample)
+                    new_observed = incoming.pop("browser_timing", {})
+                    if _dump(previous) != _dump(incoming):
+                        raise ValueError("同一编号已对应另一条问答，请核对导出文件。")
+                    if not new_observed:
+                        continue
+                    for key, value in new_observed.items():
+                        if value is not None:
+                            if observed.get(key) is not None and observed[key] != value:
+                                raise ValueError("同一问答的浏览器计时不一致，请核对原始记录。")
+                            observed[key] = value
+                    previous["browser_timing"] = _browser_timing(observed, previous["status"])
+                    db.execute("UPDATE samples SET sample=? WHERE id=?", (_dump(previous), sample["id"]))
             db.execute("INSERT OR IGNORE INTO groupset VALUES (?,?,?)", (
                 group, Path(filename).name[:160], _dump(ids)))
         return group
@@ -152,6 +187,9 @@ def metrics(rows):
     completed = [s for s in rows if s["status"] == "ok"]
     reviewed = [s["review"] for s in completed if s.get("review")]
     substantive = [r for r in reviewed if r["judgement"] != "abstained"]
+    timings = [s["browser_timing"] for s in completed if (s.get("browser_timing") or {}).get("scope") == BROWSER_TIMING_SCOPE]
+    first = [t["first_visible_ms"] for t in timings if t.get("first_visible_ms") is not None]
+    visible = [t["complete_visible_ms"] for t in timings if t.get("complete_visible_ms") is not None]
     return {
         "samples": len(rows), "completed": len(completed), "failed": len(rows) - len(completed),
         "reviewed": len(reviewed), "pending": len(completed) - len(reviewed),
@@ -160,4 +198,7 @@ def metrics(rows):
         "unsupported": sum(r["judgement"] == "hallucinated" for r in substantive),
         "substantive": len(substantive), "abstained": len(reviewed) - len(substantive),
         "mean_complete_ms": sum(s["elapsed_ms"] for s in completed) / len(completed) if completed else None,
+        "browser_first_count": len(first), "browser_complete_count": len(visible),
+        "mean_browser_first_ms": sum(first) / len(first) if first else None,
+        "mean_browser_complete_ms": sum(visible) / len(visible) if visible else None,
     }

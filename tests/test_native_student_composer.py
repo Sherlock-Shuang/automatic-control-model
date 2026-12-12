@@ -1,4 +1,5 @@
 """Exercise the student composer in Chromium, using a controlled answer stream."""
+import json
 from pathlib import Path
 import shutil
 from urllib.parse import urlsplit
@@ -22,6 +23,123 @@ def serve(route):
     if not file.is_file():
         return route.fulfill(status=404)
     return route.fulfill(path=file)
+
+
+def test_export_records_only_foreground_rendered_answer(tmp_path):
+    with playwright.sync_playwright() as runner:
+        binaries = (runner.chromium.executable_path, shutil.which("chromium"), shutil.which("google-chrome"),
+                    r"C:\Program Files\Google\Chrome\Application\chrome.exe")
+        binary = next((p for p in binaries if p and Path(p).is_file()), None)
+        if not binary:
+            pytest.skip("Requires local Chromium")
+        browser = runner.chromium.launch(executable_path=binary)
+        context = browser.new_context(viewport={"width": 1100, "height": 900})
+        context.route("**/*", serve)
+        context.add_init_script(r"""
+          const original=window.fetch;
+          window.fetch=(url, opts) => {
+            if(!String(url).startsWith('https://fixture.vercel.run')) return original(url,opts);
+            if(url.endsWith('/chats')) return Promise.resolve(Response.json({token:'trial'}));
+            if(url.endsWith('/answer')) return Promise.resolve(new Response(new ReadableStream({
+              start(c){window.controller=c;}
+            })));
+            return Promise.resolve(Response.json({messages:JSON.parse(sessionStorage.getItem('testHistory')||'[]')}));
+          };
+          window.emit=data=>window.controller.enqueue(new TextEncoder().encode(JSON.stringify(data)+'\n'));
+          window.finish=(id,question,content='教材给出的完整回答。')=>{
+            const answer={role:'assistant',content,measurement:{id,elapsed_ms:120,status:'ok',mode:'model'}};
+            let history=JSON.parse(sessionStorage.getItem('testHistory')||'[]');
+            history.push({role:'user',content:question},answer);
+            sessionStorage.setItem('testHistory',JSON.stringify(history));
+            window.emit({type:'result',answer});window.controller.close();window.controller=null;
+          };
+        """)
+        page = context.new_page()
+        page.set_default_timeout(8000)
+        page.goto("https://student.test/student/")
+
+        def send_question(text):
+            page.get_by_role("textbox", name="课程问题").fill(text)
+            page.get_by_role("button", name="发送", exact=True).click()
+            page.wait_for_function("Boolean(window.controller)")
+
+        def export(turn):
+            with page.expect_download() as download:
+                page.get_by_role("button", name="导出本题评测样本").nth(turn).click()
+            file = tmp_path / "sample.json"
+            download.value.save_as(file)
+            return json.loads(file.read_text("utf8"))["samples"][0]
+
+        def frames():
+            page.evaluate("() => new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(r))))")
+
+        send_question("一次正常问答")
+        page.evaluate("window.emit({type:'delta',text:'先看第一段。'})")
+        page.get_by_text("先看第一段。", exact=True).wait_for()
+        frames()
+        page.evaluate("window.finish('visible','一次正常问答')")
+        frames()
+        page.wait_for_function("localStorage.getItem('ac.student.timing.visible')")
+        observed = export(0)["browser_timing"]
+        assert observed["scope"] == "submit-to-visible-v1"
+        assert 0 < observed["first_visible_ms"] < observed["complete_visible_ms"]
+
+        send_question("切换栏目")
+        page.evaluate("window.emit({type:'delta',text:'可见开头。'})")
+        page.get_by_text("可见开头。", exact=True).wait_for()
+        frames()
+        page.locator('[data-view="feedback"]').click()
+        page.evaluate("window.finish('partial','切换栏目')")
+        page.locator('[data-view="chat"]').click()
+        partial = export(1)["browser_timing"]
+        assert partial["first_visible_ms"] > 0 and partial["complete_visible_ms"] is None
+
+        send_question("标签页切到后台")
+        page.evaluate("""() => {
+          Object.defineProperty(document,'hidden',{value:true,configurable:true});
+          document.dispatchEvent(new Event('visibilitychange'));
+          window.finish('hidden','标签页切到后台');
+          delete document.hidden;
+          document.dispatchEvent(new Event('visibilitychange'));
+        }""")
+        frames()
+        assert "browser_timing" not in export(2)
+        page.reload()
+        assert export(0)["browser_timing"] == observed
+        page.evaluate("localStorage.removeItem('ac.student.timing.visible')")
+        unseen = export(0)
+        assert "browser_timing" not in unseen and unseen["elapsed_ms"] == 120
+
+        send_question("很长的单包答复")
+        page.evaluate(r"window.finish('long','很长的单包答复','这是一段需要滚动的文字。\n\n'.repeat(90))")
+        page.wait_for_function("localStorage.getItem('ac.student.timing.long')")
+        content = page.locator(".message:not(.user) .answer-body").last
+        assert content.evaluate("e=>e.offsetHeight > innerHeight * 2")
+        long_answer = export(3)["browser_timing"]
+        assert long_answer["first_visible_ms"] == long_answer["complete_visible_ms"] > 0
+
+        send_question("模拟断网")
+        page.evaluate("window.emit({type:'delta',text:'只收到开头。'})")
+        page.get_by_text("只收到开头。", exact=True).wait_for()
+        frames()
+        page.evaluate("window.controller.close();window.controller=null")
+        page.get_by_text("已恢复本次提问", exact=False).wait_for()
+        assert page.get_by_role("button", name="导出本题评测样本").count() == 4
+
+        # The server finished, but the terminal stream packet never reached
+        # this browser. Restoring from history must not re-time the answer.
+        send_question("断线后从服务端找回")
+        page.evaluate("""() => {
+          const h=JSON.parse(sessionStorage.getItem('testHistory'));
+          h.push({role:'user',content:'断线后从服务端找回'},
+                 {role:'assistant',content:'从历史找回的内容。',measurement:{id:'restored',elapsed_ms:420,status:'ok',mode:'model'}});
+          sessionStorage.setItem('testHistory', JSON.stringify(h));
+          window.controller.close();window.controller=null;
+        }""")
+        page.get_by_text("从历史找回的内容。", exact=True).wait_for()
+        recovered = export(4)
+        assert recovered["elapsed_ms"] == 420 and "browser_timing" not in recovered
+        browser.close()
 
 
 @pytest.mark.parametrize("width", [390, 1440])

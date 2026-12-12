@@ -3,13 +3,14 @@ import { bindQuickFind } from '/quick-find.js';
 import { $, api, button, download, el, loadValue, notice, response, rich, run, saveValue, sourceTitle, streamRenderer } from './ui.js';
 import { courseLibrary } from './library.js';
 import { bookSearch } from './book-search.js';
+import { observeAnswer } from './answer-timing.js';
 
-const titles = {chat:'课程答疑',library:'课程资料',notes:'学习笔记',feedback:'课堂反馈'};
+const titles = {chat:'课程答疑',library:'课程资料',experiment:'控制实验',notes:'学习笔记',feedback:'课堂反馈'};
 const initial = new URLSearchParams(location.search);
 let token = initial.get('chat'), messages = [], view = 'chat', busy = false, attached, loading = false;
 const historyPrefix = 'ac.student.history.';
 let recents = [], epoch = 0, toastImageUrls = [];
-let pendingChat, chatScroll, imagePreviewURL;
+let pendingChat, chatScroll, imagePreviewURL, activeTiming;
 function readHistory() {
   const legacy = loadValue('recents', []);
   const entries = new Map();
@@ -248,6 +249,8 @@ function assistant(container, data, turn) {
       const sources=(data.sources || []).map(s=>Object.fromEntries(allowed.filter(k=>s[k]!==undefined).map(k=>[k,s[k]])));
       const sample={...data.measurement,status:data.error?'error':'ok',question:messages[(turn-1)*2].content,
         answer:data.content,sources:sources.slice(0,3),answer_sources:sources};
+      const timing = data.browser_timing || loadValue('timing.' + data.measurement.id);
+      if (timing) sample.browser_timing = timing;
       const json=JSON.stringify({schema:'course.qa-evaluation.v1',samples:[sample]},null,2)
         .replace(/([?&](?:amp;)?(?:chat|feedback_manage)=)[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g,'$1…');
       download(new Blob([json],{type:'application/json'}),'课程问答评测.json');
@@ -308,6 +311,7 @@ async function send(e) {
   const field=$('#question'), image=$('#question-image').files[0], q=field.value.trim() || (image?'请帮我分析这道题。':'');
   if(!q){field.focus();return;}
   if(image?.size>20*1024*1024){notice('请选择 20 MB 以内的题图。');return;}
+  const timing = observeAnswer(); activeTiming = timing;
   const old=attached, draft=field.value, before=messages.length;
   busy=true;$('#chat-view').classList.remove('is-empty');
   field.placeholder='继续提问…';
@@ -337,6 +341,7 @@ async function send(e) {
           if(status.className!=='meta')assistantLabel(status,false);
           paint(current);
           if(follow)window.scrollTo(0,document.documentElement.scrollHeight);
+          timing.paintedChunk(text);
         });
       }
       if(event.type==='error')throw Error(event.text);
@@ -348,10 +353,17 @@ async function send(e) {
         messages.push(asked,event.answer);
         user.replaceWith(userMessage(asked,messages.length/2));assistant(node,event.answer,messages.length/2);remember();
         if(follow)window.scrollTo(0,document.documentElement.scrollHeight);
+        if (event.answer.measurement?.id && !event.answer.error) {
+          timing.finish(node.querySelector('.answer-body'), observed => {
+            event.answer.browser_timing = observed;
+            saveValue('timing.' + event.answer.measurement.id, observed);
+          });
+        } else timing.interrupt();
       }
     });
     if(!saved)throw Error('这次连接中断了。');
   } catch(error) {
+    if (!saved) timing.interrupt();
     if(frame)cancelAnimationFrame(frame);
     let synchronized=saved;
     if(token && !saved) {
@@ -436,6 +448,14 @@ function feedback(target) {
   if(code.value)form.requestSubmit();
 }
 async function show(next, libraryType='教材') {
+  if (view === 'experiment' && next !== 'experiment') {
+    const url = new URL(location.href);
+    if (url.searchParams.has('lab')) {
+      url.searchParams.delete('lab');
+      history.replaceState(null, '', url);
+    }
+  }
+  if (next !== 'chat') activeTiming?.interrupt();
   const changed=view!==next;
   if(changed && view==='chat')chatScroll={top:window.scrollY, atEnd:latestInView()};
   view=next;updateHeading();
@@ -448,7 +468,26 @@ async function show(next, libraryType='教材') {
   }
   const page=el('div');space.replaceChildren(page);
   window.scrollTo(0,0);
-  try {if(next==='library')await library.library(page,libraryType); else if(next==='notes')await renderNotes(page); else feedback(page);}
+  try {
+    if (next === 'library') await library.library(page, libraryType);
+    else if (next === 'experiment') {
+      const {mountControlLab} = await import('./control-lab.js');
+      mountControlLab(page, async question => {
+        setStudyMode('ask');
+        await show('chat');
+        const field = $('#question');
+        const combined = field.value ? field.value + '\n' + question : question;
+        if (combined.length > field.maxLength) {
+          notice('草稿空间不足，缩短当前草稿后可再次带入实验参数。');
+          return;
+        }
+        field.value = combined;
+        field.setSelectionRange(combined.length, combined.length);
+        saveDraft(); updateSend(); field.focus();
+      });
+    } else if (next === 'notes') await renderNotes(page);
+    else feedback(page);
+  }
   catch (e){page.replaceChildren(el('p',e.message,'hint'),button('重试',()=>show(next,libraryType)));}
 }
 for(const n of document.querySelectorAll('[data-view]'))n.onclick=()=>run(()=>show(n.dataset.view));
@@ -526,3 +565,4 @@ if(earlyTab) void run(()=>show(earlyTab));
 await opening;
 updateSend();
 if(!earlyTab && view==='chat' && initial.has('feedback'))await show('feedback');
+else if(!earlyTab && view==='chat' && initial.get('lab')==='step' && !initial.has('chat'))await show('experiment');

@@ -206,9 +206,13 @@ def _passage_index(path, modified_ns, size):
     documents = []
     heading = ""
     for row in rows:
-        if not isinstance(row, dict) or row.get("type") != "text":
+        if not isinstance(row, dict) or row.get("type") not in ("text", "list"):
             continue
-        text = row.get("text")
+        if row["type"] == "list":
+            items = row.get("list_items")
+            text = " ".join(x for x in items if isinstance(x, str)) if isinstance(items, list) else ""
+        else:
+            text = row.get("text")
         page = row.get("page_idx")
         if not isinstance(text, str) or type(page) is not int or page < 0:
             continue
@@ -217,6 +221,11 @@ def _passage_index(path, modified_ns, size):
             heading = re.sub(r"^(?:[（(]\d+[）)]|[\d.]+)\s*", "", text)
             continue
         context, heading = heading, ""
+        # MinerU sometimes serialises the table of contents as long lists.
+        # Navigation rows and chapter keyword lists cannot substantiate an answer.
+        if context == "知识要点" or (row["type"] == "list" and
+                                  len(re.findall(r"\b\d+\.\d+(?:\.\d+)*\s+[\u3400-\u9fff]", text)) > 4):
+            continue
         if len(text) < 24 or re.search(r"主要介绍以下内容|本章(?:还)?介绍了|参见本章习题", text):
             continue
         # An index of short comma-separated terms is not an explanation.
@@ -231,7 +240,7 @@ def _passage_index(path, modified_ns, size):
     return _BM25(documents) if documents else None
 
 
-def search_book_passages(query, limit=2):
+def search_book_passages(query, limit=3):
     """Read matching paragraphs directly from the page-indexed MinerU export."""
     from backend.services.course_retrieval import QUESTION_WORDS, _terms, topical_terms
 
@@ -246,10 +255,18 @@ def search_book_passages(query, limit=2):
         index = _passage_index(CONTENT_LIST, stat.st_mtime_ns, stat.st_size)
     except (OSError, ValueError):
         return []
+    if not index or limit <= 0:
+        return []
+    # A conversational question creates many overlapping n-grams which occur
+    # nowhere in this book. Count the vocabulary actually available to a hit,
+    # while rejecting questions with very little connection to the corpus.
+    known = {term for term in terms if term in index.postings}
+    if len(known) < len(terms) / 3:
+        return []
     matches = []
-    for rank, doc in enumerate(index.search(clean, max(12, limit * 4)) if index else []):
+    for rank, doc in enumerate(index.search(clean, max(12, limit * 4))):
         terms_here = set(_terms(doc.page_content))
-        if len(terms & terms_here) < max(1, len(terms) * .45):
+        if not known.intersection(_terms(doc.metadata["excerpt"])) or len(known & terms_here) < max(1, len(known) * .4):
             continue
         # A matching section heading immediately followed by a definition is
         # stronger evidence than a paragraph which only mentions the term.

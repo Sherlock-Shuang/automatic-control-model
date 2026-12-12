@@ -60,6 +60,7 @@ def test_evaluation_basis_and_download(tmp_path):
          "review": {"relevance": [True], "judgement": "grounded"} if i == 1 else None}
         for i in (1, 2, 3)
     ]
+    rows[0]["browser_timing"] = {"scope": "submit-to-visible-v1", "first_visible_ms": 800, "complete_visible_ms": 2900}
     def serve(route, url, headers):
         selected = rows if parse_qs(url.query)["mode"] == ["model"] else []
         return route.fulfill(headers=headers, json={"rows": selected, "metrics": metrics(selected),
@@ -67,6 +68,7 @@ def test_evaluation_basis_and_download(tmp_path):
 
     with evaluation_page(serve) as page:
         page.get_by_text("100%", exact=True).wait_for()
+        page.get_by_text("2.90 秒", exact=True).wait_for()
         assert page.get_by_label("选择问答").input_value() == "2"
         page.get_by_role("button", name="下一条待核对").click()
         assert page.get_by_label("选择问答").input_value() == "3"
@@ -79,6 +81,7 @@ def test_evaluation_basis_and_download(tmp_path):
         report = file.read_text(encoding="utf-8")
         assert "33.3% | ≥ 90%" in report and "有 1 条相关出处" in report
         assert "100%（1 / 1 道）" in report and "1.70 秒" in report and "还有 2 道待核对" in report
+        assert "2.90 秒 | ≤ 3 秒" in report and "0.80 秒" in report and "1 道有前台读数" in report
         page.get_by_label("回答模式").select_option("local")
         page.get_by_text("当前筛选下没有问答样本。").wait_for()
         assert page.get_by_role("button", name="下载评测小结").is_disabled()

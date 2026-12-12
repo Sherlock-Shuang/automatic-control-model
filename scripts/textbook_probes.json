@@ -1,0 +1,22 @@
+[
+  {"id":"01a","split":"dev","question":"闭环控制为什么可以自动纠正扰动造成的偏差？","pages":[11],"anchors":["反馈","偏差"]},
+  {"id":"01b","split":"heldout","question":"跟踪卫星的雷达天线属于哪种控制系统？","pages":[12],"anchors":["天线","随动"]},
+  {"id":"02a","split":"dev","question":"写传递函数时对初始条件有什么要求，输入和输出取什么比值？","pages":[32],"anchors":["零初始条件","拉氏变换","之比"]},
+  {"id":"02b","split":"heldout","question":"小偏差线性化为什么只能描述平衡点附近的运动？","pages":[27,28],"anchors":["平衡点","偏差"]},
+  {"id":"03a","split":"dev","question":"阶跃响应的最大超调量按什么基准用百分比表示？","pages":[63,68,69],"anchors":["超调量","稳态值"]},
+  {"id":"03b","split":"heldout","question":"调整时间和响应曲线进入误差带之间有什么关系？","pages":[63,64,68,69],"anchors":["调整时间","误差带"]},
+  {"id":"04a","split":"dev","question":"判断实轴上一点是否在根轨迹上，应该数哪一侧的零点和极点？","pages":[104],"anchors":["右侧","奇数"]},
+  {"id":"04b","split":"heldout","question":"用低阶模型近似时，哪些闭环极点能作为主导极点？","pages":[119],"anchors":["虚轴","主导极点"]},
+  {"id":"05a","split":"dev","question":"求相角裕度应该看哪一个穿越频率的相移？","pages":[154],"anchors":["幅值穿越频率","相移"]},
+  {"id":"05b","split":"heldout","question":"计算幅值裕度，为什么要对相位穿越频率处的幅值取倒数？","pages":[155],"anchors":["相位穿越频率","倒数"]},
+  {"id":"06a","split":"dev","question":"串联积分控制器会怎样改变系统型别和稳态性能？","pages":[178],"anchors":["型别","稳态性能"]},
+  {"id":"06b","split":"heldout","question":"串联滞后校正在高频段产生什么作用？","pages":[188],"anchors":["高频段","衰减"]},
+  {"id":"07a","split":"dev","question":"为了从采样信号中恢复连续信号，怎样选取采样频率的下限？","pages":[207,208],"anchors":["最高频率","采样频率"]},
+  {"id":"07b","split":"heldout","question":"在相邻两次采样之间，零阶保持器如何处理上一次采样值？","pages":[209],"anchors":["恒定","下一采样时刻"]},
+  {"id":"08a","split":"dev","question":"放大器输入偏差落在死区内时，输出会怎样？","pages":[251],"anchors":["死区","输出为零"]},
+  {"id":"08b","split":"heldout","question":"描述函数的定义中，非线性环节输出取哪个分量和输入相比？","pages":[253],"anchors":["基波","复数比"]},
+  {"id":"09a","split":"dev","question":"从任意初始状态转移到指定终止状态，状态可控性对时间有什么要求？","pages":[303],"anchors":["有限","终止状态"]},
+  {"id":"09b","split":"heldout","question":"说一个系统完全可观测，有限时间内的输出需要确定什么？","pages":[305],"anchors":["有限时间","观测值","状态"]},
+  {"id":"10a","split":"dev","question":"模型有不确定性时，稳定鲁棒性和性能鲁棒性有何联系？","pages":[364],"anchors":["保持稳定","性能鲁棒"]},
+  {"id":"10b","split":"heldout","question":"Kharitonov 定理怎样减少检验区间多项式族稳定性所需的次数？","pages":[366],"anchors":["4个","赫尔维茨"]}
+]

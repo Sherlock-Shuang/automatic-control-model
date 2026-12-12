@@ -6,6 +6,23 @@ import fitz
 from backend.services import course_sources
 
 
+def test_conversational_question_recovers_original_list_without_citing_outline(tmp_path, monkeypatch):
+    source = "测量信号经过滤波后进入控制器，测量噪声在高频段得到衰减。"
+    listing = tmp_path / "lessons.json"
+    rows = [
+        {"type": "text", "text_level": 1, "page_idx": 0, "text": "知识要点"},
+        {"type": "text", "page_idx": 0, "text": "高频噪声，测量噪声，信号滤波，控制器中的反馈信号。"},
+        {"type": "list", "page_idx": 1, "list_items": [source, "重复测量时应保持采样周期一致。"],
+         "bbox": [12, 25, 940, 123]},
+    ]
+    listing.write_text(json.dumps(rows), encoding="utf-8")
+    monkeypatch.setattr(course_sources, "CONTENT_LIST", listing)
+    result = course_sources.search_book_passages("测量噪声在高频段为何衰减？")
+    assert [r["page"] for r in result] == [2]
+    assert source in result[0]["excerpt"] and result[0]["bbox"] == rows[2]["bbox"]
+    assert not course_sources.search_book_passages("披萨烘烤需要多少时间才能上桌？")
+
+
 def test_page_excerpt_uses_a_unique_match_and_carries_its_block_bounds(tmp_path, monkeypatch):
     repeated = "如果两个系统有相同的特征方程则需要进一步检查。"
     unique = "在连续时间系统中所有闭环极点实部都为负时系统渐近稳定。"

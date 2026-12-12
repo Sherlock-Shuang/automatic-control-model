@@ -6,14 +6,25 @@ function percent(count, total) {
   return total > 0 ? new Intl.NumberFormat('zh-CN', {style:'percent', maximumFractionDigits:1}).format(count / total) : null;
 }
 
+const seconds = value => value == null ? null : (value / 1000).toFixed(2) + ' 秒';
+
+function timingNotes(m) {
+  const first = seconds(m.mean_browser_first_ms), server = seconds(m.mean_complete_ms);
+  return [
+    `首段呈现平均用时：${first ?? '待采样'}（${m.browser_first_count ?? 0} 道有前台读数）。`,
+    `服务端生成平均用时：${server ?? '待采样'}（${m.completed ?? 0} 道完成）。`,
+    '完整呈现按最终正文渲染且至少部分位于视口记录。历史样本或切到后台可能缺测。'
+  ];
+}
+
 function indicators(m) {
   const bySlot = el('eval-basis').value === 'precision';
   return [
     {name:'前三条检索相关性', value:bySlot ? percent(m.relevant_slots, m.slots) : percent(m.hits, m.reviewed), target:'≥ 90%', empty:'待核对',
       detail:bySlot ? `按片段计，${m.slots ?? 0} 个检索位置中有 ${m.relevant_slots ?? 0} 条相关出处，每题计三个位置。`
         : `按题计，${m.reviewed ?? 0} 道已核对问题中有 ${m.hits ?? 0} 道至少命中一条相关出处。`},
-    {name:'完整回答平均用时', value:m.mean_complete_ms == null ? null : (m.mean_complete_ms / 1000).toFixed(2) + ' 秒', target:'≤ 3 秒', empty:'待采样',
-      detail:`按 ${m.completed ?? 0} 道已完成问答的记录计时，另有 ${m.failed ?? 0} 道未完成。网页样本从服务端开始答题计到回答生成完毕。`},
+    {name:'完整回答呈现平均用时', value:seconds(m.mean_browser_complete_ms), target:'≤ 3 秒', empty:'待采样',
+      detail:`从学生提交到最终正文呈现，${m.completed ?? 0} 道已完成问答中有 ${m.browser_complete_count ?? 0} 道有前台读数。样本中另有 ${m.failed ?? 0} 道未完成。`},
     {name:'含无依据断言的回答', value:percent(m.unsupported, m.substantive), target:'≤ 5%', empty:'待核对',
       detail:`人工核对的 ${m.substantive ?? 0} 道实质回答中有 ${m.unsupported ?? 0} 道含无依据断言。另有 ${m.abstained ?? 0} 道未给出实质回答。`}
   ];
@@ -41,7 +52,9 @@ function renderMetrics(m) {
       node('span', '立项目标 ' + item.target), node('p', item.detail));
     grid.append(card);
   }
-  el('metrics').replaceChildren(node('p', sampleCounts(m), 'eval-counts'), grid, node('p', alternateBasis(m), 'hint'));
+  const timing = node('details', null, 'eval-timing');
+  timing.append(node('summary','查看首段、完整回答与服务端计时口径'), ...timingNotes(m).map(s => node('p',s,'hint')));
+  el('metrics').replaceChildren(node('p', sampleCounts(m), 'eval-counts'), grid, node('p', alternateBasis(m), 'hint'),timing);
 }
 
 function nextPending(rows, id) {
@@ -154,7 +167,7 @@ export function bindEvaluations() {
     const m = current.metrics;
     const summary = ['# 课堂问答评测','',el('eval-group').selectedOptions[0]?.text + ' · ' + el('eval-mode').selectedOptions[0]?.text,'',sampleCounts(m),'',
       '| 项目 | 本批结果 | 立项目标 | 统计口径 |','| --- | --- | --- | --- |',
-      ...indicators(m).map(i => `| ${i.name} | ${i.value ?? i.empty} | ${i.target} | ${i.detail} |`),'',alternateBasis(m)];
+      ...indicators(m).map(i => `| ${i.name} | ${i.value ?? i.empty} | ${i.target} | ${i.detail} |`),'',alternateBasis(m),'',...timingNotes(m)];
     saveBlob(new Blob([summary.join('\n')],{type:'text/markdown;charset=utf-8'}),'课堂问答评测.md');
   });
 }

@@ -21,29 +21,48 @@ def _location(source):
     return " · ".join(part for part in (source.get("id"), title, position) if part) or "检索片段"
 
 
+def _seconds(ms):
+    return f"{ms / 1000:.2f} 秒" if ms is not None else "未测得"
+
+
+def _timing_rows(m):
+    completed = m["completed"]
+    return [
+        ("浏览器首段呈现的平均耗时",
+         f"{_seconds(m['mean_browser_first_ms'])}（{m['browser_first_count']}/{completed} 道已完成问答有记录）"),
+        ("浏览器完整回答呈现的平均耗时",
+         f"{_seconds(m['mean_browser_complete_ms'])}（{m['browser_complete_count']}/{completed} 道已完成问答有记录）"),
+        ("服务端处理平均耗时", f"{_seconds(m['mean_complete_ms'])}（{completed} 道已完成问答）"),
+    ]
+
+
+BROWSER_METHOD = ("浏览器从学生提交问题开始计时。正文更新后，在标签页处于前台、回答区域与视口相交时，"
+                  "用渲染帧估算首次文字和最终正文的呈现时间。长回答只需一部分进入视口，"
+                  "公式排版和字体加载仍可能继续。"
+                  "切走页面、旧记录等造成的缺测按项留空，平均值仅使用本批已完成且有该项读数的问答。")
+
+
 def _summary(data):
-    mean = data["mean_complete_ms"]
     st.caption(f"共 {data['samples']} 次提问，完成 {data['completed']} 次，失败 {data['failed']} 次。"
                f"已核对 {data['reviewed']} 题，待核对 {data['pending']} 题，已核对的回答中有 "
                f"{data['abstained']} 题未实质作答。")
     st.table([
         {"项目": "前三段至少命中一段（Hit@3）", "本批结果": _percent(data["hits"], data["reviewed"])},
         {"项目": "前三段相关片段占比（Precision@3）", "本批结果": _percent(data["relevant_slots"], data["slots"])},
-        {"项目": "完整回答平均耗时", "本批结果": f"{mean / 1000:.2f} 秒" if mean is not None else "暂无完整回答"},
+        *({"项目": label, "本批结果": value} for label, value in _timing_rows(data)),
         {"项目": "实质回答中含无依据断言", "本批结果": _percent(data["unsupported"], data["substantive"])},
     ])
     with st.expander("立项指标与统计口径"):
         st.markdown("立项书给出 Top-3 检索准确率目标 **≥90%**。可由老师在试用前约定采用 Hit@3 或 "
                     "Precision@3。这里按样本记录的前三段顺序核对，少于三段时，空位按未命中计。")
-        st.markdown("完整回答平均耗时目标 **≤3 秒**，从提交问题到回答完成。含无依据断言的回答占比目标 "
+        st.markdown("完整回答平均耗时目标 **≤3 秒**，采用浏览器完整正文呈现的读数。含无依据断言的回答占比目标 "
                     "**≤5%**，分母是老师核对过的实质回答。未评、拒答和技术失败分别计数。"
                     "各回答模式分开统计，练习题和调试题可用导入批次单独查看。")
+        st.caption(BROWSER_METHOD)
 
 
 def evaluation_summary(rows, mode, group_name):
     m = metrics(rows)
-    average = m["mean_complete_ms"]
-    mean = f"{average / 1000:.2f} 秒" if average is not None else "暂无完整回答"
     lines = [
         "# 《自动控制原理》问答评测小结", "",
         f"批次：{group_name}。回答模式：{MODES[mode]}。", "",
@@ -52,11 +71,12 @@ def evaluation_summary(rows, mode, group_name):
         "| 实测项 | 结果 |", "| --- | --- |",
         f"| 前三段至少命中一段（Hit@3） | {_percent(m['hits'], m['reviewed'])} |",
         f"| 前三段相关片段占比（Precision@3） | {_percent(m['relevant_slots'], m['slots'])} |",
-        f"| 完整回答平均耗时 | {mean} |",
+        *(f"| {label} | {value} |" for label, value in _timing_rows(m)),
         f"| 实质回答中含无依据断言 | {_percent(m['unsupported'], m['substantive'])} |",
         f"| 已核对但未实质作答 | {m['abstained']} 题 |", "",
         "相关性按每道已核对题的前三个位置计算，缺少的位置计为未命中。"
-        "完整耗时只统计成功完成的回答。无依据断言占比只统计已人工核对的实质回答。", "",
+        "无依据断言占比只统计已人工核对的实质回答。", "",
+        BROWSER_METHOD + "立项的 3 秒目标按浏览器完整回答呈现的平均耗时评估。", "",
         "## 逐题核对", "",
     ]
     for i, row in enumerate(rows, 1):
@@ -65,7 +85,10 @@ def evaluation_summary(rows, mode, group_name):
         if row["status"] == "error":
             lines += ["未完成回答。", ""]
             continue
-        lines += [f"完整耗时 {row['elapsed_ms'] / 1000:.2f} 秒。"
+        observed = row.get("browser_timing") or {}
+        lines += [f"浏览器首段呈现 {_seconds(observed.get('first_visible_ms'))}，"
+                  f"完整正文呈现 {_seconds(observed.get('complete_visible_ms'))}，"
+                  f"服务端处理 {_seconds(row['elapsed_ms'])}。"
                   + (JUDGEMENTS[review["judgement"]] if review else "待老师核对") + "。", ""]
         for j, source in enumerate(row["sources"]):
             vote = ("相关" if review["relevance"][j] else "不相关") if review else "待核对"
